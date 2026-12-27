@@ -48,6 +48,10 @@ These are my defaults. Check with me before changing them:
 - **Memory safety of C:** no bounds check on the tape pointer. This needs `unsafe`; keep it confined to one module.
 - **Security of PHP:** two extra instructions, one that runs the tape as a shell command and one that concatenates it into a SQL query.
 - **Speed of Python:** tree-walking, with a global lock despite having no threads.
+- **Coercion follows JS everywhere:** `"0"` is true, numbers don't wrap, and `,` reads a whole line, or `undefined` at EOF. `.` prints strings whole and numbers as characters.
+- **The tape sits inside a larger block** that also holds the exit status, SQL prefix and output suffix, so small overruns corrupt those in a repeatable way. Going further is undefined behaviour, so don't test it.
+- **`$` is shell and `;` is SQL.** SQL only builds and prints the query. Every run prints a warning first.
+- **Comments are an email thread.** The nth needs n-1 `RE:` prefixes, a correct word count and a different signer from the last one. Running one overwrites the current cell. Other stray text is an error.
 
 These never affect normal mode. The shell instruction really executes, so I need a clear warning in the README to run only trusted programs. Tests must never run destructive commands.
 
