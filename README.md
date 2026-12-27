@@ -214,3 +214,7 @@ seconds instead of minutes.
 ```sh
 cargo bench -- --python --chart docs/speed.svg
 ```
+
+## Licence
+
+[MIT](LICENSE).
