@@ -28,7 +28,13 @@ Proposed defaults; confirm with Anhad before changing:
 
 - 8-bit wrapping cells, 30,000-cell tape.
 - Reading at EOF leaves the cell unchanged.
-- Moving off the tape is a reported error in the interpreter. Decide and document what compiled code does.
+- Using a cell off the tape is a reported error, in the interpreter and in compiled code. `+ - . ,` and loop tests use a cell; moving the pointer does not, so `<>` at cell 0 is fine.
+- Optimisations must not add or remove off-tape errors. `[->+<]` on a zero cell never uses its neighbour, and `<+->` does use an off-tape cell.
+
+## IR design
+
+- The IR is a tree: a loop is a node that contains its body.
+- Instructions that use a cell carry an offset from the pointer. It stays 0 until there is an offset pass; write that pass only if benchmarks justify it or Anhad wants to.
 
 ## `--production` semantics
 
@@ -48,5 +54,6 @@ These never affect normal mode. The shell instruction really executes, so the RE
 ## Conventions
 
 - Git commit messages: one line only, no body.
+- Commit as Anhad only (`Anhad Singh Pahwa <177719955+AnhadPahwa@users.noreply.github.com>`), as both author and committer. No AI co-author or attribution lines.
 - `cargo fmt` and `cargo clippy` clean before each commit.
 - This is a learning project. Explain design decisions and let Anhad make the IR and codegen choices.
