@@ -69,14 +69,14 @@ fn unmatched_bracket_reports_file_line_and_column() {
 }
 
 #[test]
-fn moving_off_the_tape_reports_position_and_keeps_earlier_output() {
-    let (path, output) = regret_source("off_tape.bf", "+.\n<");
+fn using_a_cell_off_the_tape_reports_position_and_keeps_earlier_output() {
+    let (path, output) = regret_source("off_tape.bf", "+.\n<+");
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, [1]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         format!(
-            "{}:2:1: error: `<` moved off the left end of the tape\n",
+            "{}:2:2: error: used a cell off the left end of the tape\n",
             path.display()
         )
     );
