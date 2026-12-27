@@ -15,3 +15,7 @@ cranelift-native = "0.139.1"
 # Cranelift is very slow unoptimised, and the tests compile many programs.
 [profile.dev.package."*"]
 opt-level = 2
+
+[[bench]]
+name = "speed"
+harness = false
