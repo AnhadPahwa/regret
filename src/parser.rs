@@ -1,21 +1,26 @@
-//! Turns Brainfuck source into a syntax tree.
+//! Turns source into a syntax tree. Both dialects use this parser; they differ
+//! only in what they do with text that is not one of the eight instructions.
 
 use std::fmt;
 
 use crate::ast::{Block, Node, NodeKind, Position};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
     /// A `[` with no matching `]`.
     UnmatchedOpen(Position),
     /// A `]` with no matching `[`.
     UnmatchedClose(Position),
+    /// Something only `--production` objects to, and why.
+    Production(Position, String),
 }
 
 impl ParseError {
     pub fn position(&self) -> Position {
         match self {
-            Self::UnmatchedOpen(position) | Self::UnmatchedClose(position) => *position,
+            Self::UnmatchedOpen(position)
+            | Self::UnmatchedClose(position)
+            | Self::Production(position, _) => *position,
         }
     }
 }
@@ -26,69 +31,104 @@ impl fmt::Display for ParseError {
         match self {
             Self::UnmatchedOpen(_) => write!(f, "unmatched `[`: this loop is never closed"),
             Self::UnmatchedClose(_) => write!(f, "unmatched `]`: there is no open loop to close"),
+            Self::Production(_, problem) => write!(f, "{problem}"),
         }
     }
 }
 
 impl std::error::Error for ParseError {}
 
-/// Parses a program, ignoring every byte that is not an instruction.
+/// Parses plain Brainfuck, ignoring every byte that is not an instruction.
 ///
 /// Takes bytes rather than `&str` because comments may be in any encoding.
 /// Columns count UTF-8 characters, not bytes. If several loops are left open,
 /// the error points at the innermost one.
+pub fn parse(source: &[u8]) -> Result<Block, ParseError> {
+    parse_with(source, |_, _| Ok(Other::Skip(1)))
+}
+
+/// What a dialect makes of text that is not one of the eight instructions.
+/// Each variant holds how many bytes it covers, which must not be 0.
+pub(crate) enum Other<X> {
+    Skip(usize),
+    Instruction(X, usize),
+}
+
+/// Parses a program, calling `other` with the rest of the source whenever it
+/// does not start with one of the eight instructions.
 ///
 /// Open loops live on an explicit stack rather than the call stack, so nesting
 /// depth is limited only by memory.
-pub fn parse(source: &[u8]) -> Result<Block, ParseError> {
+pub(crate) fn parse_with<X>(
+    source: &[u8],
+    mut other: impl FnMut(&[u8], Position) -> Result<Other<X>, ParseError>,
+) -> Result<Block<X>, ParseError> {
     let mut current = Block::default();
     // For each open loop: where its `[` is, and the block that contains it.
-    let mut open_loops: Vec<(Position, Block)> = Vec::new();
-    let mut line = 1;
-    let mut column = 0;
+    let mut open_loops: Vec<(Position, Block<X>)> = Vec::new();
+    let mut rest = source;
+    let mut position = Position { line: 1, column: 1 };
 
-    for &byte in source {
-        if byte == b'\n' {
-            line += 1;
-            column = 0;
-            continue;
-        }
-        // UTF-8 continuation bytes belong to the character already counted.
-        if byte & 0b1100_0000 != 0b1000_0000 {
-            column += 1;
-        }
-
-        let position = Position { line, column };
+    while let Some(&byte) = rest.first() {
+        let mut length = 1;
         let kind = match byte {
-            b'>' => NodeKind::Right,
-            b'<' => NodeKind::Left,
-            b'+' => NodeKind::Increment,
-            b'-' => NodeKind::Decrement,
-            b'.' => NodeKind::Output,
-            b',' => NodeKind::Input,
+            b'>' => Some(NodeKind::Right),
+            b'<' => Some(NodeKind::Left),
+            b'+' => Some(NodeKind::Increment),
+            b'-' => Some(NodeKind::Decrement),
+            b'.' => Some(NodeKind::Output),
+            b',' => Some(NodeKind::Input),
             b'[' => {
                 open_loops.push((position, std::mem::take(&mut current)));
-                continue;
+                None
             }
             b']' => {
-                let (position, parent) = open_loops
+                let (start, parent) = open_loops
                     .pop()
                     .ok_or(ParseError::UnmatchedClose(position))?;
                 let body = std::mem::replace(&mut current, parent);
                 current.0.push(Node {
                     kind: NodeKind::Loop(body),
-                    position,
+                    position: start,
                 });
-                continue;
+                None
             }
-            _ => continue,
+            _ => match other(rest, position)? {
+                Other::Skip(skipped) => {
+                    length = skipped;
+                    None
+                }
+                Other::Instruction(extra, used) => {
+                    length = used;
+                    Some(NodeKind::Extra(extra))
+                }
+            },
         };
-        current.0.push(Node { kind, position });
+        if let Some(kind) = kind {
+            current.0.push(Node { kind, position });
+        }
+
+        let (consumed, remaining) = rest.split_at(length);
+        advance(&mut position, consumed);
+        rest = remaining;
     }
 
     match open_loops.pop() {
         Some((position, _)) => Err(ParseError::UnmatchedOpen(position)),
         None => Ok(current),
+    }
+}
+
+/// Moves `position` past some source text.
+fn advance(position: &mut Position, text: &[u8]) {
+    for &byte in text {
+        if byte == b'\n' {
+            position.line += 1;
+            position.column = 1;
+        } else if byte & 0b1100_0000 != 0b1000_0000 {
+            // Other bytes continue a UTF-8 character that was already counted.
+            position.column += 1;
+        }
     }
 }
 
@@ -109,6 +149,7 @@ mod tests {
                 NodeKind::Output => ".".to_string(),
                 NodeKind::Input => ",".to_string(),
                 NodeKind::Loop(body) => format!("[{}]", unparse(body)),
+                NodeKind::Extra(extra) => match *extra {},
             })
             .collect()
     }

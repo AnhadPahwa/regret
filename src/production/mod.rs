@@ -1,0 +1,360 @@
+//! `--production` mode: a worse language, run slowly.
+//!
+//! Every bad idea here is deliberate:
+//!
+//! - **Type safety of JS** ([`value`]): cells hold JavaScript-like values.
+//! - **Memory safety of C** ([`memory`]): the pointer is never checked.
+//! - **Security of PHP**: `$` runs the tape as a shell command, and `;` pastes
+//!   it into a SQL query.
+//! - **Speed of Python**: a tree-walking interpreter with a global lock, no
+//!   threads, and a recursion limit.
+//! - **Comments** ([`comment`]): worse than all of the above.
+
+mod comment;
+mod memory;
+mod value;
+
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
+use std::thread;
+use std::time::Duration;
+
+use crate::ast::{Block, NodeKind, Position};
+use crate::interpreter::read_byte;
+use crate::parser::{Other, ParseError, parse_with};
+use comment::{Email, Thread};
+use memory::{EXIT_STATUS, Memory, OUTPUT_SUFFIX, QUERY_PREFIX};
+use value::Value;
+
+/// The instructions that only this dialect has.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Extra {
+    /// `$`: run the text at the pointer as a shell command, then replace the
+    /// current cell with what it printed.
+    Shell,
+    /// `;`: put the text at the pointer into a SQL query, unescaped, then print
+    /// the query and replace the current cell with it. There is no database.
+    Sql,
+    /// A comment. Replaces the current cell with its text, slowly.
+    Comment(Email),
+}
+
+/// Parses the production dialect. Unlike plain Brainfuck, stray text is an
+/// error, because text belongs in an email.
+pub fn parse(source: &[u8]) -> Result<Block<Extra>, ParseError> {
+    let mut thread = Thread::default();
+    parse_with(source, |rest, position| match rest[0] {
+        b'$' => Ok(Other::Instruction(Extra::Shell, 1)),
+        b';' => Ok(Other::Instruction(Extra::Sql, 1)),
+        byte if byte.is_ascii_whitespace() => Ok(Other::Skip(1)),
+        _ => match thread.read(rest) {
+            Ok((email, length)) => Ok(Other::Instruction(Extra::Comment(email), length)),
+            Err(problem) => Err(ParseError::Production(position, problem)),
+        },
+    })
+}
+
+#[derive(Debug)]
+pub enum ProductionError {
+    /// Loops nested more than `RECURSION_LIMIT` deep.
+    Recursion(Position),
+    /// The shell itself could not be started. A command that fails is fine.
+    Shell(Position, io::Error),
+    Input(io::Error),
+    Output(io::Error),
+}
+
+impl ProductionError {
+    pub fn position(&self) -> Option<Position> {
+        match self {
+            Self::Recursion(position) | Self::Shell(position, _) => Some(*position),
+            Self::Input(_) | Self::Output(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for ProductionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Recursion(_) => {
+                write!(f, "RecursionError: maximum recursion depth exceeded")
+            }
+            Self::Shell(_, error) => write!(f, "could not start a shell: {error}"),
+            Self::Input(error) => write!(f, "could not read input: {error}"),
+            Self::Output(error) => write!(f, "could not write output: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ProductionError {}
+
+/// How deeply loops may nest. The same limit as Python, for the same reason.
+const RECURSION_LIMIT: usize = 1000;
+
+/// How long it takes to read one word of a comment.
+const READING_TIME: Duration = Duration::from_millis(1);
+
+/// Must be held to execute an instruction, so that only one thread can run
+/// production code at a time. There is only one thread.
+static GLOBAL_INTERPRETER_LOCK: Mutex<()> = Mutex::new(());
+
+fn acquire_lock() -> MutexGuard<'static, ()> {
+    GLOBAL_INTERPRETER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Runs a program and returns the exit status it asked for, on purpose or
+/// otherwise: the status is kept just off the left end of the tape.
+///
+/// `$` really runs shell commands, so only run programs you trust. A pointer
+/// far enough off the tape is undefined behaviour, as in C.
+pub fn run(
+    program: &Block<Extra>,
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<u8, ProductionError> {
+    let mut interpreter = Interpreter {
+        memory: Memory::new(),
+        pointer: 0,
+        input,
+        output,
+    };
+    let result = interpreter.block(program, 0);
+    let flushed = interpreter.output.flush().map_err(ProductionError::Output);
+    result.and(flushed)?;
+    let status = interpreter.memory.cell(EXIT_STATUS).to_number();
+    Ok(status.rem_euclid(256.0) as u8)
+}
+
+struct Interpreter<'a, R, W> {
+    memory: Memory,
+    pointer: isize,
+    input: &'a mut R,
+    output: &'a mut W,
+}
+
+impl<R: Read, W: Write> Interpreter<'_, R, W> {
+    fn block(&mut self, block: &Block<Extra>, depth: usize) -> Result<(), ProductionError> {
+        for node in &block.0 {
+            let lock = acquire_lock();
+            match &node.kind {
+                NodeKind::Right => self.pointer = self.pointer.wrapping_add(1),
+                NodeKind::Left => self.pointer = self.pointer.wrapping_sub(1),
+                NodeKind::Increment => self.set(self.current().increment()),
+                NodeKind::Decrement => self.set(self.current().decrement()),
+                NodeKind::Output => {
+                    let mut text = self.current().to_output();
+                    text += &self.memory.cell(OUTPUT_SUFFIX).to_output_if_truthy();
+                    self.print(&text)?;
+                }
+                NodeKind::Input => {
+                    self.output.flush().map_err(ProductionError::Output)?;
+                    let line = self.read_line().map_err(ProductionError::Input)?;
+                    self.set(line);
+                }
+                NodeKind::Loop(body) => {
+                    // The body needs the lock, so holding it would deadlock.
+                    drop(lock);
+                    if depth == RECURSION_LIMIT {
+                        return Err(ProductionError::Recursion(node.position));
+                    }
+                    while self.current().is_truthy() {
+                        self.block(body, depth + 1)?;
+                    }
+                }
+                NodeKind::Extra(Extra::Shell) => self.shell(node.position)?,
+                NodeKind::Extra(Extra::Sql) => {
+                    let mut query = self.memory.cell(QUERY_PREFIX).to_output_if_truthy();
+                    query += &self.text_at_pointer();
+                    query += "'";
+                    self.print(&format!("{query}\n"))?;
+                    self.set(Value::String(query));
+                }
+                NodeKind::Extra(Extra::Comment(email)) => {
+                    thread::sleep(READING_TIME * email.words);
+                    self.set(Value::String(email.text.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn current(&self) -> &Value {
+        self.memory.cell(self.pointer)
+    }
+
+    fn set(&mut self, value: Value) {
+        *self.memory.cell_mut(self.pointer) = value;
+    }
+
+    fn print(&mut self, text: &str) -> Result<(), ProductionError> {
+        self.output
+            .write_all(text.as_bytes())
+            .map_err(ProductionError::Output)
+    }
+
+    /// Joins cells from the pointer onwards until a falsy one, like a C string.
+    fn text_at_pointer(&self) -> String {
+        let mut text = String::new();
+        let mut pointer = self.pointer;
+        while self.memory.cell(pointer).is_truthy() {
+            text += &self.memory.cell(pointer).to_output();
+            pointer = pointer.wrapping_add(1);
+        }
+        text
+    }
+
+    /// Reads a line, without its line ending. There is always an answer: at end
+    /// of input it is `undefined`.
+    fn read_line(&mut self) -> io::Result<Value> {
+        let mut line = Vec::new();
+        loop {
+            match read_byte(self.input)? {
+                None if line.is_empty() => return Ok(Value::Undefined),
+                None | Some(b'\n') => break,
+                Some(byte) => line.push(byte),
+            }
+        }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        Ok(Value::String(String::from_utf8_lossy(&line).into_owned()))
+    }
+
+    fn shell(&mut self, position: Position) -> Result<(), ProductionError> {
+        // So that our output and the command's errors appear in order.
+        self.output.flush().map_err(ProductionError::Output)?;
+        let result = Command::new("sh")
+            .arg("-c")
+            .arg(self.text_at_pointer())
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|error| ProductionError::Shell(position, error))?;
+
+        // A command killed by a signal has no status, so call it 1.
+        let status = result.status.code().unwrap_or(1);
+        *self.memory.cell_mut(EXIT_STATUS) = Value::Number(f64::from(status));
+        let printed = String::from_utf8_lossy(&result.stdout);
+        self.set(Value::String(printed.trim_end_matches('\n').to_string()));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interpreter::TAPE_LEN;
+
+    fn run_source(source: &str, input: &str) -> (String, Result<u8, ProductionError>) {
+        let program = parse(source.as_bytes()).expect("test program should parse");
+        let mut output = Vec::new();
+        let result = run(&program, &mut input.as_bytes(), &mut output);
+        (String::from_utf8(output).unwrap(), result)
+    }
+
+    /// Runs a program that is expected to succeed.
+    fn output_of(source: &str, input: &str) -> String {
+        let (output, result) = run_source(source, input);
+        assert_eq!(result.expect("test program should succeed"), 0);
+        output
+    }
+
+    #[test]
+    fn plus_joins_strings_and_minus_makes_numbers() {
+        assert_eq!(output_of(",+.", "9"), "91");
+        // 8 is a number, so it is printed as a character.
+        assert_eq!(output_of(",-.", "9"), "\u{8}");
+        assert_eq!(output_of(",+-.", "9"), "Z", "91 - 1 is 90");
+        assert_eq!(output_of(",-.", "nine"), "NaN");
+    }
+
+    #[test]
+    fn numbers_do_not_wrap() {
+        assert_eq!(output_of(&("+".repeat(955) + "."), ""), "λ");
+    }
+
+    #[test]
+    fn the_string_zero_is_true() {
+        assert_eq!(output_of(",[.>]", "0"), "0");
+        assert_eq!(output_of(",[.>]", "\n"), "");
+    }
+
+    #[test]
+    fn end_of_input_is_undefined() {
+        assert_eq!(output_of(",.", ""), "undefined");
+        assert_eq!(output_of(",+.", ""), "NaN");
+    }
+
+    #[test]
+    fn the_usual_cat_program_stops_here_unlike_in_normal_mode() {
+        assert_eq!(output_of(",[.,]", "one\r\ntwo"), "onetwo");
+    }
+
+    #[test]
+    fn comments_overwrite_the_current_cell() {
+        let source = "+++ PER MY LAST EMAIL hello, world KIND REGARDS, ANHAD (2 WORDS) .";
+        assert_eq!(output_of(source, ""), "hello, world");
+    }
+
+    #[test]
+    fn sql_is_injectable() {
+        assert_eq!(
+            output_of(",;", "'; DROP TABLE users; --"),
+            "SELECT * FROM users WHERE name = ''; DROP TABLE users; --'\n"
+        );
+    }
+
+    #[test]
+    fn shell_replaces_the_cell_with_what_the_command_printed() {
+        // The command is split across two cells.
+        assert_eq!(output_of(",>,<$.", "echo pro\nduction"), "production");
+    }
+
+    #[test]
+    fn shell_status_becomes_the_exit_status() {
+        assert_eq!(run_source(",$", "exit 3").1.unwrap(), 3);
+    }
+
+    #[test]
+    fn just_off_the_tape_is_the_interpreter_itself() {
+        // Two to the left is the exit status.
+        assert_eq!(run_source("<<+++", "").1.unwrap(), 3);
+        // One to the left is the start of every SQL query.
+        assert_eq!(output_of("<,>,;", "DELETE '\nx"), "DELETE 'x'\n");
+        // One past the right end is printed after everything.
+        let (there, back) = (">".repeat(TAPE_LEN), "<".repeat(TAPE_LEN));
+        assert_eq!(output_of(&format!("{there},{back},.."), "!\nhi"), "hi!hi!");
+    }
+
+    #[test]
+    fn recursion_is_limited() {
+        let nested = |depth| format!("+{}-{}", "[".repeat(depth), "]".repeat(depth));
+        assert_eq!(output_of(&nested(RECURSION_LIMIT), ""), "");
+        assert!(matches!(
+            run_source(&nested(RECURSION_LIMIT + 1), "").1,
+            Err(ProductionError::Recursion(Position { line: 1, column })) if column == RECURSION_LIMIT + 2
+        ));
+    }
+
+    #[test]
+    fn stray_text_is_an_error() {
+        let error = parse(b"+\n  oops").unwrap_err();
+        assert_eq!(error.position(), Position { line: 2, column: 3 });
+        assert!(error.to_string().contains("PER MY LAST EMAIL"), "{error}");
+    }
+
+    #[test]
+    fn unmatched_brackets_are_still_reported() {
+        assert!(matches!(parse(b"["), Err(ParseError::UnmatchedOpen(_))));
+    }
+
+    #[test]
+    fn brackets_and_instructions_inside_comments_are_text() {
+        let source = "PER MY LAST EMAIL ][ $ KIND REGARDS, ANHAD (2 WORDS) .";
+        assert_eq!(output_of(source, ""), "][ $");
+    }
+}

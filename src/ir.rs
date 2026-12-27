@@ -104,6 +104,7 @@ pub fn lower(program: &ast::Block) -> Block {
             },
             NodeKind::Output => Op::Output { offset: 0 },
             NodeKind::Input => Op::Input { offset: 0 },
+            NodeKind::Extra(extra) => match *extra {},
             NodeKind::Loop(body) => {
                 let rest = std::mem::replace(&mut remaining, body.0.iter());
                 enclosing.push((rest, std::mem::take(&mut current), node.position));

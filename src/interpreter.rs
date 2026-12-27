@@ -129,6 +129,7 @@ fn execute(
                     *cell = byte;
                 }
             }
+            NodeKind::Extra(extra) => match *extra {},
             NodeKind::Loop(body) => {
                 if *cell(&mut tape, pointer, node.position)? != 0 {
                     let resume = std::mem::replace(&mut current, body.0.iter());

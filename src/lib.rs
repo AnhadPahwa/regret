@@ -6,3 +6,4 @@ pub mod interpreter;
 pub mod ir;
 pub mod optimiser;
 pub mod parser;
+pub mod production;
