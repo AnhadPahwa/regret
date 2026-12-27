@@ -8,6 +8,8 @@ worse language, slowly.
 Production mode is 11 times faster at hello world, so that is the only benchmark
 that matters.
 
+Designed by me, and built with Claude.
+
 ## Usage
 
 You need a recent stable [Rust](https://rustup.rs). The first build takes a minute
