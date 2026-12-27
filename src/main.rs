@@ -91,6 +91,9 @@ fn interpret(path: &Path) -> Result<(), String> {
 /// The program chooses the exit status, whether or not it meant to.
 fn run_production(path: &Path) -> Result<ExitCode, String> {
     let program = parse_file(path, production::parse)?;
+    program
+        .check_deployment()
+        .map_err(|problem| format!("{}: error: {problem}", path.display()))?;
     eprintln!("{PRODUCTION_WARNING}");
     let mut output = BufWriter::new(io::stdout().lock());
     let spreadsheet = Path::new(production::SPREADSHEET_FILE);

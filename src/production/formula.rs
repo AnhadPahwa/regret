@@ -7,7 +7,7 @@
 //! ```text
 //! sum     = product, then any number of (+ or -) product
 //! product = factor, then any number of (* or /) factor
-//! factor  = - factor, or a number, a cell, SUM(...), or ( sum )
+//! factor  = - factor, or a number, a cell, SUM(...), BUTTON(...), or ( sum )
 //! ```
 //!
 //! A cell may hold another formula, so reading one can start all over again.
@@ -16,6 +16,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+
+use super::page::Kind;
 
 /// The limits of the old `.xls` format.
 const MAX_ROWS: u32 = 65_536;
@@ -252,7 +254,25 @@ impl<'a> Calculator<'a> {
             expect(rest, '(')?;
             return self.sum_function(rest);
         }
+        if Kind::from_function(word).is_some() {
+            expect(rest, '(')?;
+            return self.label(take_until_closed(rest)?);
+        }
         number(parse_number(word).ok_or(CellError::Name)?)
+    }
+
+    /// The value of a page element such as `BUTTON(Buy now)` is its label. If
+    /// that happens to be a formula, it is worked out first, so `HEADING(A1)`
+    /// shows what is in A1.
+    fn label(&mut self, text: &str) -> Result<Content, CellError> {
+        let text = text.trim();
+        match self.formula(text) {
+            // Not a formula, unless it is a cell that has this error in it.
+            Err(CellError::Name) if Place::parse(text).is_none() => {
+                Ok(Content::Text(text.to_string()))
+            }
+            result => result,
+        }
     }
 
     /// `SUM`, from after its `(`. Text inside a range is skipped, as in Excel.
@@ -322,6 +342,24 @@ fn take_word<'a>(rest: &mut &'a str) -> &'a str {
     let (word, after) = text.split_at(end);
     *rest = after;
     word
+}
+
+/// Takes everything up to the `)` that matches a `(` already taken.
+fn take_until_closed<'a>(rest: &mut &'a str) -> Result<&'a str, CellError> {
+    let mut open = 1;
+    for (index, character) in rest.char_indices() {
+        match character {
+            '(' => open += 1,
+            ')' => open -= 1,
+            _ => {}
+        }
+        if open == 0 {
+            let inside = &rest[..index];
+            *rest = &rest[index + 1..];
+            return Ok(inside);
+        }
+    }
+    Err(CellError::Name)
 }
 
 /// Takes a range such as `A1:B9`, or nothing at all if there is not one here.
@@ -410,6 +448,25 @@ mod tests {
         }
         let big = format!("1{}", "0".repeat(300));
         assert_eq!(calculate(&[], &format!("{big}*{big}")), "#NUM!");
+    }
+
+    #[test]
+    fn page_elements_are_worth_their_labels() {
+        let typed = [("A1", "Regret Shop"), ("A2", "=1/0"), ("A3", "=NOPE()")];
+        for (text, expected) in [
+            ("BUTTON(Buy now)", "Buy now"),
+            ("heading( A1 )", "Regret Shop"),
+            ("TEXT(2*21)", "42"),
+            ("TEXT(Hello (world), 50% off)", "Hello (world), 50% off"),
+            ("TEXT()", ""),
+            ("TEXT(A2)", "#DIV/0!"),
+            ("TEXT(A3)", "#NAME?"),
+            ("BUTTON(Buy", "#NAME?"),
+            ("BUTTON", "#NAME?"),
+            ("BUTTON(a)+1", "#VALUE!"),
+        ] {
+            assert_eq!(calculate(&typed, text), expected, "{text}");
+        }
     }
 
     #[test]

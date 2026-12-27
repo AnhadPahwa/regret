@@ -52,6 +52,8 @@ These are my defaults. Check with me before changing them:
 - **The tape sits inside a larger block** that also holds the exit status, spreadsheet lock holder and output suffix, so small overruns corrupt those in a repeatable way. Going further is undefined behaviour, so don't test it.
 - **`;` is the database, which is a spreadsheet.** Commands are `B2: 42`, `B2` and `=A1+B2`. Formulas only have `+ - * /`, brackets, cells and `SUM`. It autocorrects like Excel, user input starting with `=` runs as a formula, and it's locked when STEVE signed the last comment to run.
 - **The spreadsheet is saved to `database_FINAL_v2.csv`** in the current folder, with formulas intact so Excel can open it. Never overwrite a file of that name that Regret didn't make.
+- **The frontend is the spreadsheet too.** `=HEADING(...)`, `=TEXT(...)`, `=INPUT(...)` and `=BUTTON(...)` draw on `index_FINAL_v2.html`, placed by cell. No server: buttons write an email that's a valid comment. Always escape labels, because the page runs in a browser.
+- **No deploying on Fridays** (UTC), unless STEVE signs the last email in the source. `REGRET_DAY` fakes the day; tests must set it.
 - **Every run prints a warning first,** because of `$`.
 - **`^` is autoscaling.** It adds 30,000 cells to the right end and prints an invoice to stderr. The tape never grows by itself, and the output suffix stays at cell 30,000. This is what makes production Turing complete.
 - **Comments are an email thread.** The nth needs n-1 `RE:` prefixes, a correct word count and a different signer from the last one. Running one overwrites the current cell. Other stray text is an error.

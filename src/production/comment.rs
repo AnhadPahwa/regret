@@ -30,7 +30,7 @@ pub struct Email {
 #[derive(Default)]
 pub(super) struct Thread {
     length: usize,
-    last_signed_by: Option<String>,
+    pub(super) last_signed_by: Option<String>,
 }
 
 impl Thread {

@@ -111,7 +111,34 @@ cell.
   type into your program, do not open it there: Excel's formulas can do more than
   these can.
 
-Regret refuses to touch a file of that name that it did not make.
+Regret refuses to touch a file of that name that it did not make. The same goes for
+the web page below.
+
+### The frontend
+
+It is also the spreadsheet. These formulas put something on a web page, in the same
+place on the page as the cell is in the spreadsheet:
+
+| Formula | |
+|---|---|
+| `B2: =HEADING(A1)` | A heading, here with whatever is in A1 |
+| `B3: =TEXT(Everything here is a mistake.)` | Some text |
+| `B5: =INPUT(Your name)` | A box to type in |
+| `B7: =BUTTON(Buy now)` | A button |
+
+To move a button, move it to another cell. The page is saved as
+`index_FINAL_v2.html`, and is updated whenever the spreadsheet changes.
+
+![The page made by the shop sample: a heading, some text, two inputs and two buttons.](docs/shop.png)
+
+There is no server, so pressing a button writes an email with everything that was
+typed into the page. The email is a valid Regret comment.
+
+### Deployment
+
+`--production` does not run on Fridays (in UTC), unless STEVE signs the last email
+in the program. That also means he has the spreadsheet open. In an emergency, it is
+always `REGRET_DAY=monday` somewhere.
 
 ### Comments
 

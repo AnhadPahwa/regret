@@ -11,12 +11,16 @@
 //!   threads, and a recursion limit.
 //! - **Bills of the cloud** ([`invoice`]): `^` makes the tape longer, which
 //!   makes this mode Turing complete, for a monthly fee.
+//! - **Frontend of a spreadsheet** ([`page`]): some formulas draw a web page.
+//! - **Deployment policy** ([`friday`]): not on a Friday.
 //! - **Comments** ([`comment`]): worse than all of the above.
 
 mod comment;
 mod formula;
+mod friday;
 mod invoice;
 mod memory;
+mod page;
 mod spreadsheet;
 mod value;
 
@@ -54,11 +58,36 @@ pub enum Extra {
     Comment(Email),
 }
 
+/// A program that has been parsed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Program {
+    body: Block<Extra>,
+    /// Who signed the last comment in the source, whether or not it ever runs.
+    signed_off_by: Option<String>,
+}
+
+impl Program {
+    /// Refuses to deploy on a Friday, unless Steve signed off on it.
+    pub fn check_deployment(&self) -> Result<(), String> {
+        self.check_deployment_on(friday::is_today())
+    }
+
+    fn check_deployment_on(&self, friday: bool) -> Result<(), String> {
+        const APPROVER: &str = spreadsheet::LOCKED_BY;
+        if friday && self.signed_off_by.as_deref() != Some(APPROVER) {
+            return Err(format!(
+                "nobody deploys to production on a Friday, unless {APPROVER} signs the last email"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Parses the production dialect. Unlike plain Brainfuck, stray text is an
 /// error, because text belongs in an email.
-pub fn parse(source: &[u8]) -> Result<Block<Extra>, ParseError> {
+pub fn parse(source: &[u8]) -> Result<Program, ParseError> {
     let mut thread = Thread::default();
-    parse_with(source, |rest, position| match rest[0] {
+    let body = parse_with(source, |rest, position| match rest[0] {
         b'$' => Ok(Other::Instruction(Extra::Shell, 1)),
         b';' => Ok(Other::Instruction(Extra::Spreadsheet, 1)),
         b'^' => Ok(Other::Instruction(Extra::Scale, 1)),
@@ -67,6 +96,10 @@ pub fn parse(source: &[u8]) -> Result<Block<Extra>, ParseError> {
             Ok((email, length)) => Ok(Other::Instruction(Extra::Comment(email), length)),
             Err(problem) => Err(ParseError::Production(position, problem)),
         },
+    })?;
+    Ok(Program {
+        body,
+        signed_off_by: thread.last_signed_by,
     })
 }
 
@@ -134,7 +167,7 @@ fn acquire_lock() -> MutexGuard<'static, ()> {
 /// `$` really runs shell commands, so only run programs you trust. A pointer
 /// far enough off the tape is undefined behaviour, as in C.
 pub fn run(
-    program: &Block<Extra>,
+    program: &Program,
     input: &mut impl Read,
     output: &mut impl Write,
     spreadsheet: &Path,
@@ -148,7 +181,7 @@ pub fn run(
         input,
         output,
     };
-    let result = interpreter.block(program, 0);
+    let result = interpreter.block(&program.body, 0);
     let flushed = interpreter.output.flush().map_err(ProductionError::Output);
     result.and(flushed)?;
     let status = interpreter.memory.cell(EXIT_STATUS).to_number();
@@ -305,14 +338,15 @@ mod tests {
         // A new spreadsheet every time, because tests run at the same time.
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         let name = format!(
-            "regret-{}-{}.csv",
+            "regret-{}-{}",
             std::process::id(),
             RUNS.fetch_add(1, Ordering::Relaxed)
         );
-        let spreadsheet = std::env::temp_dir().join(name);
+        let directory = std::env::temp_dir().join(name);
+        std::fs::create_dir(&directory).unwrap();
+        let spreadsheet = directory.join(SPREADSHEET_FILE);
         let result = run(&program, &mut input.as_bytes(), &mut output, &spreadsheet);
-        // Usually there is nothing to remove.
-        let _ = std::fs::remove_file(&spreadsheet);
+        std::fs::remove_dir_all(&directory).unwrap();
         (String::from_utf8(output).unwrap(), result)
     }
 
@@ -430,6 +464,21 @@ mod tests {
         let (there, back) = (">".repeat(TAPE_LEN), "<".repeat(TAPE_LEN));
         let source = format!("^{there},{back},.");
         assert_eq!(output_of(&source, "!\nhi"), "hi!");
+    }
+
+    #[test]
+    fn only_steve_can_deploy_on_a_friday() {
+        let by_steve = "PER MY LAST EMAIL ok KIND REGARDS, STEVE (1 WORD)";
+        let then_anhad = format!("{by_steve} RE: PER MY LAST EMAIL KIND REGARDS, ANHAD (0 WORDS)");
+        for (source, allowed) in [("+", false), (by_steve, true), (&then_anhad, false)] {
+            let program = parse(source.as_bytes()).unwrap();
+            assert_eq!(
+                program.check_deployment_on(true).is_ok(),
+                allowed,
+                "{source}"
+            );
+            assert!(program.check_deployment_on(false).is_ok());
+        }
     }
 
     #[test]

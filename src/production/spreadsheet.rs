@@ -8,14 +8,17 @@
 //! =A1+B2       work out a formula
 //! ```
 //!
+//! If any cells are page elements, storing something also saves the page.
+//!
 //! It is saved as a CSV file with the formulas still in it, so Excel can open it
 //! and do its own damage.
 
+use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use super::formula::{self, CellError, Cells, Content, Place, parse_number};
+use super::page::{self, Element, Kind};
 
 /// What every production database is eventually called.
 pub const FILE_NAME: &str = "database_FINAL_v2.csv";
@@ -79,15 +82,45 @@ impl Spreadsheet {
             } else {
                 self.cells.insert(place, typed);
             }
-            self.save()
-                .map_err(|error| format!("could not save {}: {error}", self.path.display()))?;
+            save(&self.path, &write_file(&self.cells))?;
+            self.save_page()?;
         }
         Ok(show(formula::cell(&self.cells, place)))
     }
 
-    fn save(&self) -> io::Result<()> {
-        fs::write(&self.path, write_file(&self.cells))
+    fn save_page(&self) -> Result<(), String> {
+        let elements: Vec<Element> = self
+            .cells
+            .iter()
+            .filter_map(|(place, typed)| {
+                Some(Element {
+                    kind: Kind::from_typed(typed)?,
+                    place: *place,
+                    label: show(formula::cell(&self.cells, *place)),
+                })
+            })
+            .collect();
+
+        let path = self.path.with_file_name(page::FILE_NAME);
+        match fs::read(&path) {
+            Ok(old) if old.starts_with(page::MARKER.as_bytes()) => {}
+            // Most programs have no page, and should not be given one.
+            _ if elements.is_empty() => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(format!(
+                    "will not replace {}: Regret did not make it",
+                    path.display()
+                ));
+            }
+            Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+        }
+        save(&path, &page::render(&elements))
     }
+}
+
+fn save(path: &Path, text: &str) -> Result<(), String> {
+    fs::write(path, text).map_err(|error| format!("could not save {}: {error}", path.display()))
 }
 
 fn show(result: Result<Content, CellError>) -> String {
@@ -331,6 +364,38 @@ mod tests {
     fn refuses_a_file_too_big_to_save_again() {
         let text = format!("{}x\n{MARKER}\n", "\n".repeat(65_536));
         assert_eq!(parse_file(&text), Err("it is too big".to_string()));
+    }
+
+    #[test]
+    fn page_elements_make_a_page_that_stays_up_to_date() {
+        let path = fresh_path("page");
+        let page = || fs::read_to_string(path.with_file_name(page::FILE_NAME));
+        let mut sheet = Spreadsheet::open(&path).unwrap();
+        let mut run = |command| sheet.command(command, false).unwrap();
+
+        run("A1: secret");
+        assert!(page().is_err(), "no elements, so no page");
+        assert_eq!(run("B2: =HEADING(A2)"), "");
+        run("A2: Welcome");
+        let text = page().unwrap();
+        assert!(
+            text.contains(r#"<h1 style="grid-area: 2 / 2">Welcome</h1>"#),
+            "{text}"
+        );
+        assert!(!text.contains("secret"), "other cells are private");
+        run("B2:");
+        assert!(!page().unwrap().contains("<h1"), "removed again");
+    }
+
+    #[test]
+    fn never_replaces_a_page_it_did_not_make() {
+        let path = fresh_path("their_page");
+        let page = path.with_file_name(page::FILE_NAME);
+        fs::write(&page, "<!DOCTYPE html>\nmine").unwrap();
+        let mut sheet = Spreadsheet::open(&path).unwrap();
+        assert!(sheet.command("A1: 1", false).is_ok(), "no page needed");
+        assert!(sheet.command("A1: =TEXT(hi)", false).is_err());
+        assert_eq!(fs::read_to_string(&page).unwrap(), "<!DOCTYPE html>\nmine");
     }
 
     #[test]

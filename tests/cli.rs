@@ -18,6 +18,8 @@ fn regret(args: &[&Path], input: &[u8]) -> Output {
 fn regret_in(directory: &Path, args: &[&Path], input: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_regret"))
         .current_dir(directory)
+        // Or production tests would fail every Friday.
+        .env("REGRET_DAY", "monday")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -153,6 +155,7 @@ fn production_programs() {
     assert_production("coercion.bf", b"9\n", "91\nZ\n", 0);
     assert_production("injection.bf", b"Robert\n", "Robert", 0);
     assert_production("injection.bf", b"=B1\n", "hunter2", 0);
+    assert_production("shop.bf", b"", "", 0);
     assert_production("steve.bf", b"", "urgent fix", 0);
     assert_production("shell.bf", b"", "a real shell said this", 0);
     assert_production("underflow.bf", b"", "", 3);
@@ -211,4 +214,24 @@ fn somebody_elses_spreadsheet_is_left_alone() {
         "{errors}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "real,data\n");
+}
+
+#[test]
+fn production_does_not_run_on_fridays() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/production");
+    let deploy = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_regret"))
+            .current_dir(empty_directory(&format!("friday_{name}")))
+            .env("REGRET_DAY", "Friday")
+            .arg("--production")
+            .arg(directory.join(name))
+            .output()
+            .unwrap()
+    };
+    let refused = deploy("hello.bf");
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty(), "nothing runs");
+    let errors = String::from_utf8_lossy(&refused.stderr);
+    assert!(errors.contains("on a Friday, unless STEVE"), "{errors}");
+    assert!(deploy("shop.bf").status.success(), "Steve signed this one");
 }
