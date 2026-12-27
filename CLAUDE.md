@@ -36,6 +36,12 @@ These are my defaults. Check with me before changing them:
 - My IR is a tree: a loop is a node that contains its body.
 - Instructions that use a cell carry an offset from the pointer. It stays 0 until there is an offset pass; only write that pass if benchmarks justify it or I ask for it.
 
+## Code generation
+
+- Compile in memory (JIT) and run straight away. No executables for now.
+- Check bounds explicitly before using a cell, unless it's already known to be on the tape. A failed check reports the instruction's position.
+- Input and output call a Rust function for each byte, and output is buffered.
+
 ## `--production` semantics
 
 - **Type safety of JS:** cells coerce. `+` on `"9"` gives `"91"`; `-` on `"9"` gives `8`.
