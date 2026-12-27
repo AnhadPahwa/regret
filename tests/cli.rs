@@ -1,0 +1,97 @@
+//! Runs the built `regret` binary on real files.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn program(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/programs")
+        .join(name)
+}
+
+fn regret(args: &[&Path], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_regret"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Writes `source` to a temporary file and runs it. `name` must be unique.
+fn regret_source(name: &str, source: &str) -> (PathBuf, Output) {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, source).unwrap();
+    let output = regret(&[&path], b"");
+    (path, output)
+}
+
+#[track_caller]
+fn assert_prints(name: &str, input: &[u8], expected: &str) {
+    let output = regret(&[&program(name)], input);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn hello() {
+    assert_prints("hello.bf", b"", "Hello World!\n");
+}
+
+#[test]
+fn cat() {
+    assert_prints("cat.bf", b"some input\n", "some input\n");
+    assert_prints("cat.bf", b"", "");
+}
+
+#[test]
+fn triangle() {
+    assert_prints("triangle.bf", b"", "*\n**\n***\n****\n*****\n");
+}
+
+#[test]
+fn unmatched_bracket_reports_file_line_and_column() {
+    let (path, output) = regret_source("unmatched.bf", "+.\n  [-");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "nothing runs if parsing fails");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "{}:2:3: error: unmatched `[`: this loop is never closed\n",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn moving_off_the_tape_reports_position_and_keeps_earlier_output() {
+    let (path, output) = regret_source("off_tape.bf", "+.\n<");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, [1]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "{}:2:1: error: `<` moved off the left end of the tape\n",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn missing_file_is_an_error() {
+    let output = regret(&[&program("does_not_exist.bf")], b"");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("does_not_exist.bf: error:"));
+}
+
+#[test]
+fn wrong_arguments_print_usage() {
+    let output = regret(&[], b"");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
+}
