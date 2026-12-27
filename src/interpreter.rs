@@ -148,7 +148,7 @@ fn cell(tape: &mut [u8], pointer: isize, position: Position) -> Result<&mut u8, 
 }
 
 /// Reads one byte, or `None` at end of input.
-fn read_byte(input: &mut impl Read) -> io::Result<Option<u8>> {
+pub(crate) fn read_byte(input: &mut impl Read) -> io::Result<Option<u8>> {
     let mut byte = [0];
     match input.read_exact(&mut byte) {
         Ok(()) => Ok(Some(byte[0])),
