@@ -8,9 +8,12 @@
 //!   it into a SQL query.
 //! - **Speed of Python**: a tree-walking interpreter with a global lock, no
 //!   threads, and a recursion limit.
+//! - **Bills of the cloud** ([`invoice`]): `^` makes the tape longer, which
+//!   makes this mode Turing complete, for a monthly fee.
 //! - **Comments** ([`comment`]): worse than all of the above.
 
 mod comment;
+mod invoice;
 mod memory;
 mod value;
 
@@ -37,6 +40,9 @@ pub enum Extra {
     /// `;`: put the text at the pointer into a SQL query, unescaped, then print
     /// the query and replace the current cell with it. There is no database.
     Sql,
+    /// `^`: add another tape's worth of cells to the right end, and print an
+    /// invoice to standard error.
+    Scale,
     /// A comment. Replaces the current cell with its text, slowly.
     Comment(Email),
 }
@@ -48,6 +54,7 @@ pub fn parse(source: &[u8]) -> Result<Block<Extra>, ParseError> {
     parse_with(source, |rest, position| match rest[0] {
         b'$' => Ok(Other::Instruction(Extra::Shell, 1)),
         b';' => Ok(Other::Instruction(Extra::Sql, 1)),
+        b'^' => Ok(Other::Instruction(Extra::Scale, 1)),
         byte if byte.is_ascii_whitespace() => Ok(Other::Skip(1)),
         _ => match thread.read(rest) {
             Ok((email, length)) => Ok(Other::Instruction(Extra::Comment(email), length)),
@@ -119,6 +126,7 @@ pub fn run(
     let mut interpreter = Interpreter {
         memory: Memory::new(),
         pointer: 0,
+        times_scaled: 0,
         input,
         output,
     };
@@ -132,6 +140,7 @@ pub fn run(
 struct Interpreter<'a, R, W> {
     memory: Memory,
     pointer: isize,
+    times_scaled: u64,
     input: &'a mut R,
     output: &'a mut W,
 }
@@ -172,6 +181,13 @@ impl<R: Read, W: Write> Interpreter<'_, R, W> {
                     query += "'";
                     self.print(&format!("{query}\n"))?;
                     self.set(Value::String(query));
+                }
+                NodeKind::Extra(Extra::Scale) => {
+                    self.memory.grow();
+                    self.times_scaled += 1;
+                    // So that output and invoices appear in order.
+                    self.output.flush().map_err(ProductionError::Output)?;
+                    eprintln!("{}", invoice::invoice(self.times_scaled));
                 }
                 NodeKind::Extra(Extra::Comment(email)) => {
                     thread::sleep(READING_TIME * email.words);
@@ -328,6 +344,27 @@ mod tests {
         // One past the right end is printed after everything.
         let (there, back) = (">".repeat(TAPE_LEN), "<".repeat(TAPE_LEN));
         assert_eq!(output_of(&format!("{there},{back},.."), "!\nhi"), "hi!hi!");
+    }
+
+    #[test]
+    fn scaling_adds_cells() {
+        // The last cell of a tape three times as long.
+        let last = ">".repeat(3 * TAPE_LEN - 1);
+        let back = "<".repeat(3 * TAPE_LEN - 1);
+        let source = format!("^^{last}+++{back}+.{last}.");
+        assert_eq!(output_of(&source, ""), "\u{1}\u{3}");
+    }
+
+    #[test]
+    fn scaling_keeps_what_was_on_the_tape() {
+        assert_eq!(output_of(",>,<^.>.", "a\nb"), "ab");
+    }
+
+    #[test]
+    fn scaling_leaves_the_output_suffix_in_the_middle_of_the_tape() {
+        let (there, back) = (">".repeat(TAPE_LEN), "<".repeat(TAPE_LEN));
+        let source = format!("^{there},{back},.");
+        assert_eq!(output_of(&source, "!\nhi"), "hi!");
     }
 
     #[test]

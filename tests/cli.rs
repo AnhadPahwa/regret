@@ -139,6 +139,16 @@ fn production_programs() {
     );
     assert_production("shell.bf", b"", "a real shell said this", 0);
     assert_production("underflow.bf", b"", "", 3);
+    assert_production("autoscaling.bf", b"", "It was one user.", 0);
+}
+
+#[test]
+fn scaling_prints_an_invoice_each_time() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/production/autoscaling.bf");
+    let output = regret(&[Path::new("--production"), &path], b"");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(errors.matches("INVOICE #").count(), 3, "{errors}");
+    assert!(errors.contains("now costs $2,400/month"), "{errors}");
 }
 
 #[test]
@@ -153,7 +163,7 @@ fn plain_programs_without_comments_run_in_production() {
 
 #[test]
 fn production_instructions_are_only_comments_in_normal_mode() {
-    let (_, output) = regret_source("shell_in_plain.bf", "+$;.");
+    let (_, output) = regret_source("shell_in_plain.bf", "+$;^.");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, [1]);
     assert!(output.stderr.is_empty(), "no warning in normal mode");

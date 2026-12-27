@@ -12,6 +12,9 @@
 //!
 //! Going further than the spare cells is undefined behaviour. It might crash,
 //! and it might not.
+//!
+//! The tape only grows when the program asks. The output suffix does not move
+//! out of the way when that happens, so it ends up in the middle of the tape.
 
 use super::value::Value;
 use crate::interpreter::TAPE_LEN;
@@ -38,6 +41,13 @@ impl Memory {
         let prefix = "SELECT * FROM users WHERE name = '";
         *memory.cell_mut(QUERY_PREFIX) = Value::String(prefix.to_string());
         memory
+    }
+
+    /// Adds another `TAPE_LEN` cells to the right end. The old spare cells
+    /// become part of the tape, along with whatever is in them.
+    pub fn grow(&mut self) {
+        let length = self.block.len() + TAPE_LEN;
+        self.block.resize(length, Value::Number(0.0));
     }
 
     /// The cell at `index`, which is relative to the start of the tape and is

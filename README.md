@@ -71,6 +71,7 @@ output, the same input read, and the same error in the same place.
 | **Type safety of JS** | Cells hold numbers, strings or `undefined`. `+` on `"9"` gives `"91"`; `-` on `"9"` gives `8`. `"0"` is true. |
 | **Memory safety of C** | Nothing stops you leaving the tape. The exit status is two cells to its left. |
 | **Security of PHP** | `$` runs the text at the pointer as a shell command. `;` pastes it into a SQL query, unescaped. There is no database, so it only prints the query. |
+| **Bills of the cloud** | `^` adds another 30,000 cells to the right end of the tape and prints an invoice. |
 | **Speed of Python** | A tree-walking interpreter with a global lock, no threads, and a recursion limit. Still [not as slow as Python](#is-it-really-as-slow-as-python). |
 
 `,` reads a whole line as a string, or `undefined` at the end of the input. `.`
@@ -78,6 +79,13 @@ prints a string whole, and a number as a character. Numbers do not wrap at 256,
 so plain programs that count down past zero never finish. `$` and `;` read from the
 pointer up to the first falsy cell, then replace the current cell with their
 result.
+
+Forget the `^` and leaving the tape still corrupts memory. The text printed after
+every `.` lives just past the end of the original tape, and scaling up does not
+move it, so it becomes a landmine at cell 30,000.
+
+Normal mode is not Turing complete, because its tape ends. Production mode is, as
+long as you can afford it.
 
 ### Comments
 
@@ -132,7 +140,7 @@ the programs without comments, because its comments are slow on purpose.
 ### Is it really as slow as Python?
 
 No. [`python/regret.py`](python/regret.py) is the same interpreter written in
-Python, without `$`, `;` and comments, which the benchmarks do not use. Its times
+Python, without `$`, `;`, `^` and comments, which the benchmarks do not use. Its times
 leave out starting Python.
 
 | Program | Production | Python | Python is |

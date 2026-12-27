@@ -5,8 +5,8 @@ usage: regret.py [--time] <file.bf>
 
 This follows src/production step by step so that the comparison is fair: it
 walks a tree, takes a lock for every instruction, and has the same cells. It
-only has Brainfuck's eight instructions. `$`, `;` and comments are missing,
-because the benchmarks do not use them.
+only has Brainfuck's eight instructions. `$`, `;`, `^` and comments are
+missing, because the benchmarks do not use them.
 
 It reads in three parts: values (what cells do), the parser (text to tree), and
 the interpreter (walking the tree).
