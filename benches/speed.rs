@@ -3,6 +3,7 @@
 //! ```sh
 //! cargo bench                              # print a table
 //! cargo bench -- --chart docs/speed.svg    # also draw the chart
+//! cargo bench -- --python                  # also time python/regret.py (slow)
 //! ```
 //!
 //! Each figure is the median of several runs. Every run's output is compared
@@ -16,6 +17,7 @@
 use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use regret::compiler::compile;
@@ -46,6 +48,9 @@ struct Timing {
     /// Running the optimised code.
     running: Duration,
     production: Duration,
+    /// The same interpreter as production, written in Python. Only with
+    /// `--python`.
+    python: Option<Duration>,
 }
 
 impl Timing {
@@ -56,17 +61,18 @@ impl Timing {
 }
 
 fn main() {
-    let timings = PROGRAMS.map(|path| measure(Path::new(path)));
+    let args: Vec<String> = std::env::args().collect();
+    let python = args.iter().any(|arg| arg == "--python");
+    let timings = PROGRAMS.map(|path| measure(Path::new(path), python));
     print_table(&timings);
 
-    let args: Vec<String> = std::env::args().collect();
     if let Some(flag) = args.iter().position(|arg| arg == "--chart") {
         let path = args.get(flag + 1).expect("--chart needs a path");
         std::fs::write(path, chart(&timings)).unwrap();
     }
 }
 
-fn measure(path: &Path) -> Timing {
+fn measure(path: &Path, python: bool) -> Timing {
     let source = std::fs::read(path).unwrap();
     let program = parse(&source).unwrap();
     let interpret = || {
@@ -105,7 +111,28 @@ fn measure(path: &Path) -> Timing {
             };
             assert!(output_of(run) == expected);
         }),
+        python: python.then(|| time_python(&instructions, &expected)),
     }
+}
+
+/// Python times itself, so that starting it and parsing do not count.
+fn time_python(instructions: &[u8], expected: &[u8]) -> Duration {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("benchmark.bf");
+    std::fs::write(&path, instructions).unwrap();
+    let mut times: Vec<f64> = (0..RUNS)
+        .map(|_| {
+            let output = Command::new("python3")
+                .args(["python/regret.py", "--time"])
+                .arg(&path)
+                .output()
+                .expect("--python needs python3");
+            assert!(output.stdout == expected);
+            let seconds = String::from_utf8(output.stderr).unwrap();
+            seconds.trim().parse().expect("python should print a time")
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    Duration::from_secs_f64(times[RUNS / 2])
 }
 
 fn output_of(run: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
@@ -143,6 +170,22 @@ fn print_table(timings: &[Timing]) {
             show(timing.normal()),
             show(timing.production),
         );
+    }
+
+    if timings.iter().any(|timing| timing.python.is_some()) {
+        println!("\n| Program | Production | Python | Python is |");
+        println!("|---|--:|--:|--:|");
+        for timing in timings {
+            let python = timing.python.unwrap();
+            let ratio = python.as_secs_f64() / timing.production.as_secs_f64();
+            println!(
+                "| {} | {} | {} | {} slower |",
+                timing.name,
+                show(timing.production),
+                show(python),
+                times(ratio),
+            );
+        }
     }
 
     println!("\n| Program | Interpreter | Unoptimised | Optimised | Compile time |");
@@ -197,11 +240,13 @@ fn chart(timings: &[Timing]) -> String {
     const MUTED: &str = "#666666";
     const NORMAL: &str = "#257de0";
     const PRODUCTION: &str = "#f47230";
+    const PYTHON: &str = "#00b894";
 
     let logs = || {
         timings
             .iter()
-            .flat_map(|t| [t.normal(), t.production])
+            .flat_map(|t| [Some(t.normal()), Some(t.production), t.python])
+            .flatten()
             .map(|time| time.as_secs_f64().log10())
     };
     let first = logs().fold(f64::INFINITY, f64::min).floor() as i32;
@@ -222,10 +267,14 @@ fn chart(timings: &[Timing]) -> String {
 <text x="24" y="34" font-size="18" font-weight="600" fill="{INK}">Time to run each program</text>
 <text x="24" y="56" fill="{MUTED}">Log scale: each gridline is ten times slower. Normal mode includes compiling.</text>"##
     ));
-    for (x, color, label) in [
+    let mut legend = vec![
         (29.0, NORMAL, "Normal"),
         (109.0, PRODUCTION, "--production"),
-    ] {
+    ];
+    if timings.iter().any(|timing| timing.python.is_some()) {
+        legend.push((222.0, PYTHON, "--production, written in Python"));
+    }
+    for (x, color, label) in legend {
         add(format!(
             r#"<circle cx="{x}" cy="80" r="5" fill="{color}"/><text x="{}" y="84.5" fill="{MUTED}">{label}</text>"#,
             x + 11.0
@@ -247,20 +296,29 @@ fn chart(timings: &[Timing]) -> String {
 
     for (index, timing) in timings.iter().enumerate() {
         let y = TOP + ROW * (index as f64 + 0.5);
-        let (normal, production) = (x(timing.normal()), x(timing.production));
+        // Each mode's time, color, and how far below the dot its label goes.
+        // Python's is on the other side, because it can be close to normal's.
+        let mut dots = vec![
+            (timing.normal(), NORMAL, -12.0),
+            (timing.production, PRODUCTION, -12.0),
+        ];
+        dots.extend(timing.python.map(|time| (time, PYTHON, 23.0)));
+        let start = dots
+            .iter()
+            .map(|dot| x(dot.0))
+            .fold(f64::INFINITY, f64::min);
+        let end = dots.iter().map(|dot| x(dot.0)).fold(0.0, f64::max);
         add(format!(
-            r##"<text x="24" y="{:.1}" fill="{INK}">{}</text><line x1="{normal:.1}" y1="{y:.1}" x2="{production:.1}" y2="{y:.1}" stroke="#c2c2c2" stroke-width="2"/>"##,
+            r##"<text x="24" y="{:.1}" fill="{INK}">{}</text><line x1="{start:.1}" y1="{y:.1}" x2="{end:.1}" y2="{y:.1}" stroke="#c2c2c2" stroke-width="2"/>"##,
             y + 4.5,
             timing.name
         ));
-        for (x, time, color) in [
-            (normal, timing.normal(), NORMAL),
-            (production, timing.production, PRODUCTION),
-        ] {
+        for (time, color, label) in dots {
             add(format!(
                 r##"<circle cx="{x:.1}" cy="{y:.1}" r="6" fill="{color}" stroke="#ffffff" stroke-width="2"/><text x="{x:.1}" y="{:.1}" text-anchor="middle" fill="{INK}">{}</text>"##,
-                y - 12.0,
-                show(time)
+                y + label,
+                show(time),
+                x = x(time),
             ));
         }
     }

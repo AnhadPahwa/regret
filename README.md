@@ -3,9 +3,9 @@
 An optimising Brainfuck compiler in Rust, plus a `--production` mode that runs a
 worse language, slowly.
 
-![Dot plot of the time to run five programs. Production mode is faster for hello, and 14 to 2,361 times slower for the other four.](docs/speed.svg)
+![Dot plot of the time to run five programs. Production mode is faster than normal mode for hello, and 14 to 2,404 times slower for the other four. The same interpreter in Python is slower still.](docs/speed.svg)
 
-Production mode is 12 times faster at hello world, so that is the only benchmark
+Production mode is 11 times faster at hello world, so that is the only benchmark
 that matters.
 
 ## Usage
@@ -71,7 +71,7 @@ output, the same input read, and the same error in the same place.
 | **Type safety of JS** | Cells hold numbers, strings or `undefined`. `+` on `"9"` gives `"91"`; `-` on `"9"` gives `8`. `"0"` is true. |
 | **Memory safety of C** | Nothing stops you leaving the tape. The exit status is two cells to its left. |
 | **Security of PHP** | `$` runs the text at the pointer as a shell command. `;` pastes it into a SQL query, unescaped. There is no database, so it only prints the query. |
-| **Speed of Python** | A tree-walking interpreter with a global lock, no threads, and a recursion limit. |
+| **Speed of Python** | A tree-walking interpreter with a global lock, no threads, and a recursion limit. Still [not as slow as Python](#is-it-really-as-slow-as-python). |
 
 `,` reads a whole line as a string, or `undefined` at the end of the input. `.`
 prints a string whole, and a number as a character. Numbers do not wrap at 256,
@@ -107,30 +107,49 @@ includes the time to compile.
 
 | Program | Normal | Production | Production is |
 |---|--:|--:|--:|
-| hello | 592 µs | 51.2 µs | 12x **faster** |
-| printing | 2.42 ms | 34.0 ms | 14x slower |
-| scanning | 13.8 ms | 481 ms | 35x slower |
-| copying | 632 µs | 1.49 s | 2361x slower |
-| counting | 34.1 ms | 2.05 s | 60x slower |
+| hello | 581 µs | 51.2 µs | 11x **faster** |
+| printing | 2.42 ms | 34.3 ms | 14x slower |
+| scanning | 13.8 ms | 511 ms | 37x slower |
+| copying | 627 µs | 1.51 s | 2404x slower |
+| counting | 34.3 ms | 2.11 s | 62x slower |
 
 Hello world finishes before normal mode would have finished compiling it. Here is
 where the time goes in normal mode, next to the reference interpreter:
 
 | Program | Interpreter | Unoptimised | Optimised | Compile time |
 |---|--:|--:|--:|--:|
-| hello | 2.00 µs | 0.41 µs | 0.30 µs | 592 µs |
-| printing | 3.12 ms | 1.92 ms | 1.97 ms | 451 µs |
-| scanning | 126 ms | 13.2 ms | 13.4 ms | 469 µs |
-| copying | 206 ms | 39.1 ms | 213 µs | 419 µs |
-| counting | 339 ms | 67.8 ms | 33.8 ms | 376 µs |
+| hello | 1.92 µs | 0.44 µs | 0.35 µs | 581 µs |
+| printing | 3.41 ms | 2.03 ms | 1.95 ms | 465 µs |
+| scanning | 126 ms | 13.3 ms | 13.3 ms | 492 µs |
+| copying | 189 ms | 39.5 ms | 213 µs | 414 µs |
+| counting | 308 ms | 68.6 ms | 33.9 ms | 362 µs |
 
 Apart from hello, these programs were written to stress one feature each, so they
 do not predict how real programs behave. `copying` is the best case for the
 multiply optimisation, and `scan` currently gains nothing. Production mode gets
 the programs without comments, because its comments are slow on purpose.
 
-To measure your own machine and redraw the chart:
+### Is it really as slow as Python?
+
+No. [`python/regret.py`](python/regret.py) is the same interpreter written in
+Python, without `$`, `;` and comments, which the benchmarks do not use. Its times
+leave out starting Python.
+
+| Program | Production | Python | Python is |
+|---|--:|--:|--:|
+| hello | 51.2 µs | 240 µs | 4.7x slower |
+| printing | 34.3 ms | 462 ms | 13x slower |
+| scanning | 511 ms | 6.33 s | 12x slower |
+| copying | 1.51 s | 16.9 s | 11x slower |
+| counting | 2.11 s | 27.7 s | 13x slower |
+
+It still finishes hello world before the optimising compiler does.
+
+### Measuring it yourself
+
+This redraws the chart and prints the tables. Leave out `--python` to finish in
+seconds instead of minutes.
 
 ```sh
-cargo bench -- --chart docs/speed.svg
+cargo bench -- --python --chart docs/speed.svg
 ```
