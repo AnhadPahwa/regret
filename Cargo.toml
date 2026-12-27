@@ -1,0 +1,8 @@
+[package]
+name = "regret"
+version = "0.1.0"
+edition = "2024"
+description = "An optimising Brainfuck compiler"
+publish = false
+
+[dependencies]
