@@ -85,6 +85,14 @@ Forget the `^` and leaving the tape still corrupts memory. The text printed afte
 every `.` lives just past the end of the original tape, and scaling up does not
 move it, so it becomes a landmine at cell 30,000.
 
+```text
+$ regret --production tests/production/autoscaling.bf
+INVOICE #1: 30,000 cells @ $0.02/month. Your tape now costs $1,200/month.
+INVOICE #2: 30,000 cells @ $0.02/month. Your tape now costs $1,800/month.
+INVOICE #3: 30,000 cells @ $0.02/month. Your tape now costs $2,400/month.
+It was one user.
+```
+
 Normal mode is not Turing complete, because its tape ends. Production mode is, as
 long as you can afford it.
 
