@@ -109,3 +109,48 @@ fn wrong_arguments_print_usage() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
 }
+
+/// Runs a program from `tests/production` and checks its output and status.
+#[track_caller]
+fn assert_production(name: &str, input: &[u8], expected: &str, status: i32) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/production")
+        .join(name);
+    let output = regret(&[Path::new("--production"), &path], input);
+    assert_eq!(output.status.code(), Some(status), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.starts_with("WARNING:"), "{errors}");
+}
+
+#[test]
+fn production_programs() {
+    assert_production("hello.bf", b"", "Hello, production!\n", 0);
+    assert_production("coercion.bf", b"9\n", "91\nZ\n", 0);
+    assert_production(
+        "injection.bf",
+        b"Robert'; DROP TABLE users; --\n",
+        "SELECT * FROM users WHERE name = 'Robert'; DROP TABLE users; --'\n",
+        0,
+    );
+    assert_production("shell.bf", b"", "a real shell said this", 0);
+    assert_production("underflow.bf", b"", "", 3);
+}
+
+#[test]
+fn plain_programs_without_comments_run_in_production() {
+    let hello = "++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]
+        >>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.";
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plain_hello.bf");
+    std::fs::write(&path, hello).unwrap();
+    let output = regret(&[Path::new("--production"), &path], b"");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello World!\n");
+}
+
+#[test]
+fn production_instructions_are_only_comments_in_normal_mode() {
+    let (_, output) = regret_source("shell_in_plain.bf", "+$;.");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, [1]);
+    assert!(output.stderr.is_empty(), "no warning in normal mode");
+}
