@@ -1,24 +1,32 @@
-use std::ffi::OsStr;
-use std::io::{self, BufWriter};
+use std::ffi::{OsStr, OsString};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use regret::{interpreter, parser};
+use regret::{interpreter, ir, optimiser, parser};
 
-const USAGE: &str = "usage: regret <file.bf>";
+const USAGE: &str = "\
+usage: regret [--ir] <file.bf>
+
+  --ir    print the optimised IR instead of running the program";
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [path] = args.as_slice() else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+    let result = match args.as_slice() {
+        [flag] if *flag == "--help" || *flag == "-h" => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        [flag, path] if *flag == "--ir" => print_ir(Path::new(path)),
+        [path] if *path != "--ir" => run_file(Path::new(path)),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
     };
-    if path == OsStr::new("--help") || path == OsStr::new("-h") {
-        println!("{USAGE}");
-        return ExitCode::SUCCESS;
-    }
 
-    match run_file(Path::new(path)) {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");
@@ -27,12 +35,25 @@ fn main() -> ExitCode {
     }
 }
 
-/// Parses and runs one file, turning any failure into a printable message.
-fn run_file(path: &Path) -> Result<(), String> {
+/// Parses a file, turning any failure into a printable message.
+fn parse_file(path: &Path) -> Result<regret::ast::Block, String> {
     let name = path.display();
     let source = std::fs::read(path).map_err(|error| format!("{name}: error: {error}"))?;
-    let program = parser::parse(&source)
-        .map_err(|error| format!("{name}:{}: error: {error}", error.position()))?;
+    parser::parse(&source).map_err(|error| format!("{name}:{}: error: {error}", error.position()))
+}
+
+fn print_ir(path: &Path) -> Result<(), String> {
+    let program = optimiser::optimise(ir::lower(&parse_file(path)?));
+    let mut output = BufWriter::new(io::stdout().lock());
+    write!(output, "{program}")
+        .and_then(|()| output.flush())
+        .map_err(|error| format!("error: could not write output: {error}"))
+}
+
+/// Runs a file with the interpreter; there is no code generator yet.
+fn run_file(path: &Path) -> Result<(), String> {
+    let name = path.display();
+    let program = parse_file(path)?;
 
     let mut input = io::stdin().lock();
     let mut output = BufWriter::new(io::stdout().lock());

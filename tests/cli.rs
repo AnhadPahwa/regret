@@ -55,6 +55,16 @@ fn triangle() {
 }
 
 #[test]
+fn ir_flag_prints_the_optimised_ir_without_running() {
+    let output = regret(&[Path::new("--ir"), &program("cat.bf")], b"input");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "input\nloop\n  output\n  set 0\n  input\n"
+    );
+}
+
+#[test]
 fn unmatched_bracket_reports_file_line_and_column() {
     let (path, output) = regret_source("unmatched.bf", "+.\n  [-");
     assert_eq!(output.status.code(), Some(1));
