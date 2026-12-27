@@ -30,12 +30,16 @@ fn regret_source(name: &str, source: &str) -> (PathBuf, Output) {
     (path, output)
 }
 
+/// Checks both compiled and interpreted runs.
 #[track_caller]
 fn assert_prints(name: &str, input: &[u8], expected: &str) {
-    let output = regret(&[&program(name)], input);
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
-    assert!(output.stderr.is_empty(), "{output:?}");
+    let path = program(name);
+    for args in [&[path.as_path()][..], &[Path::new("--interpret"), &path]] {
+        let output = regret(args, input);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
 }
 
 #[test]
