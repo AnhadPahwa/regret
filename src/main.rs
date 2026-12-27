@@ -93,7 +93,8 @@ fn run_production(path: &Path) -> Result<ExitCode, String> {
     let program = parse_file(path, production::parse)?;
     eprintln!("{PRODUCTION_WARNING}");
     let mut output = BufWriter::new(io::stdout().lock());
-    production::run(&program, &mut io::stdin().lock(), &mut output)
+    let spreadsheet = Path::new(production::SPREADSHEET_FILE);
+    production::run(&program, &mut io::stdin().lock(), &mut output, spreadsheet)
         .map(ExitCode::from)
         .map_err(|error| describe(path, error.position(), &error))
 }

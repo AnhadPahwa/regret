@@ -1,0 +1,356 @@
+//! The database, which is a spreadsheet.
+//!
+//! `;` sends it one of three commands:
+//!
+//! ```text
+//! B2: 42       store something in a cell
+//! B2           read a cell
+//! =A1+B2       work out a formula
+//! ```
+//!
+//! It is saved as a CSV file with the formulas still in it, so Excel can open it
+//! and do its own damage.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use super::formula::{self, CellError, Cells, Content, Place, parse_number};
+
+/// What every production database is eventually called.
+pub const FILE_NAME: &str = "database_FINAL_v2.csv";
+
+/// The person who always has it open.
+pub const LOCKED_BY: &str = "STEVE";
+
+/// Saved after the last row. Files without it are somebody else's, and are never
+/// overwritten. It is not on the first row because that would move every other
+/// row down, and break the formulas in Excel.
+const MARKER: &str = "Made by Regret. Do not delete this row.";
+
+pub struct Spreadsheet {
+    path: PathBuf,
+    cells: Cells,
+}
+
+impl Spreadsheet {
+    /// Loads the file, or starts an empty spreadsheet if there is none.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let cells = match fs::read_to_string(path) {
+            Ok(text) => parse_file(&text)
+                .map_err(|problem| format!("will not use {}: {problem}", path.display()))?,
+            Err(error) if error.kind() == ErrorKind::NotFound => Cells::new(),
+            Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+        };
+        Ok(Self {
+            path: path.to_path_buf(),
+            cells,
+        })
+    }
+
+    /// Runs a command and returns the answer. Bad commands and formulas give
+    /// answers such as `#NAME?`; only failing to save is an error.
+    ///
+    /// Text is not escaped in any way, so if part of a command came from a user
+    /// and starts with `=`, it is a formula.
+    pub fn command(&mut self, command: &str, locked: bool) -> Result<String, String> {
+        let command = command.trim();
+        if let Some(formula) = command.strip_prefix('=') {
+            return Ok(show(formula::formula(&self.cells, formula)));
+        }
+
+        let (name, typed) = match command.split_once(':') {
+            Some((name, typed)) => (name.trim_end(), Some(typed.trim())),
+            None => (command, None),
+        };
+        let place = match Place::parse(name) {
+            Some(Ok(place)) => place,
+            Some(Err(error)) => return Ok(error.to_string()),
+            None => return Ok(CellError::Name.to_string()),
+        };
+
+        if let Some(typed) = typed {
+            if locked {
+                return Ok(format!("{FILE_NAME} is locked for editing by {LOCKED_BY}"));
+            }
+            let typed = autocorrect(typed);
+            if typed.is_empty() {
+                self.cells.remove(&place);
+            } else {
+                self.cells.insert(place, typed);
+            }
+            self.save()
+                .map_err(|error| format!("could not save {}: {error}", self.path.display()))?;
+        }
+        Ok(show(formula::cell(&self.cells, place)))
+    }
+
+    fn save(&self) -> io::Result<()> {
+        fs::write(&self.path, write_file(&self.cells))
+    }
+}
+
+fn show(result: Result<Content, CellError>) -> String {
+    match result {
+        Ok(content) => content.to_string(),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// Improves what somebody typed, whether or not they wanted that.
+fn autocorrect(typed: &str) -> String {
+    if typed.starts_with('=') {
+        return typed.to_string();
+    }
+    if let Some(number) = parse_number(typed) {
+        return Content::Number(number).to_string();
+    }
+    as_date(typed).unwrap_or_else(|| typed.to_string())
+}
+
+const MONTHS: [(&str, u32); 12] = [
+    ("January", 31),
+    ("February", 29),
+    ("March", 31),
+    ("April", 30),
+    ("May", 31),
+    ("June", 30),
+    ("July", 31),
+    ("August", 31),
+    ("September", 30),
+    ("October", 31),
+    ("November", 30),
+    ("December", 31),
+];
+
+/// Finds a date in things that are not dates, such as the gene `MARCH1`, the
+/// score `3-2` and the fraction `1/2`. Day first, because this is not America.
+fn as_date(typed: &str) -> Option<String> {
+    let (day, month) = if let Some((day, month)) = typed.split_once(['/', '-'])
+        && let (Ok(day), Ok(month)) = (day.parse(), month.parse::<usize>())
+    {
+        (day, month.checked_sub(1)?)
+    } else {
+        let digits = typed.find(|c: char| c.is_ascii_digit())?;
+        let (name, day) = typed.split_at(digits);
+        let name = name.trim_end_matches([' ', '-']).to_ascii_lowercase();
+        // Any abbreviation of three letters or more, including `sept`.
+        let month = MONTHS
+            .iter()
+            .position(|(month, _)| month.to_ascii_lowercase().starts_with(&name))
+            .filter(|_| name.len() >= 3)?;
+        (day.parse().ok()?, month)
+    };
+    let (name, days) = MONTHS.get(month)?;
+    (1..=*days)
+        .contains(&day)
+        .then(|| format!("{day}-{}", &name[..3]))
+}
+
+fn write_file(cells: &Cells) -> String {
+    let mut text = String::new();
+    let mut at = Place { row: 0, column: 0 };
+    // Cells are in order, so this only ever moves right and down.
+    for (place, typed) in cells {
+        while at.row < place.row {
+            text.push('\n');
+            at = Place {
+                row: at.row + 1,
+                column: 0,
+            };
+        }
+        while at.column < place.column {
+            text.push(',');
+            at.column += 1;
+        }
+        if typed.contains([',', '"', '\n', '\r']) {
+            text += &format!("\"{}\"", typed.replace('"', "\"\""));
+        } else {
+            text += typed;
+        }
+    }
+    text += "\n\n";
+    text += MARKER;
+    text.push('\n');
+    text
+}
+
+/// Reads a file back, refusing anything that saving would later destroy.
+fn parse_file(text: &str) -> Result<Cells, String> {
+    let mut cells = Cells::new();
+    // Excel puts an invisible mark at the start of some files.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut rows = parse_csv(text);
+    let is_blank = |row: &Vec<String>| row.iter().all(String::is_empty);
+    while rows.last().is_some_and(is_blank) {
+        rows.pop();
+    }
+    // Only the last row counts, in case somebody stores the same text in a cell.
+    if rows.pop().is_none_or(|row| row[0] != MARKER) {
+        return Err("Regret did not make it, or its last row is missing".to_string());
+    }
+
+    for (row, fields) in rows.into_iter().enumerate() {
+        for (column, field) in fields.into_iter().enumerate() {
+            if !field.is_empty() {
+                let place = Place::new(row, column).ok_or("it is too big")?;
+                cells.insert(place, field);
+            }
+        }
+    }
+    Ok(cells)
+}
+
+/// Splits CSV into rows of fields. Quoted fields may contain anything, with
+/// quotes doubled.
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let mut rows = vec![vec![String::new()]];
+    let mut quoted = false;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let row = rows.last_mut().expect("there is always a row");
+        let field = row.last_mut().expect("there is always a field");
+        match character {
+            '"' if quoted && characters.peek() == Some(&'"') => {
+                characters.next();
+                field.push('"');
+            }
+            '"' if quoted => quoted = false,
+            _ if quoted => field.push(character),
+            '"' if field.is_empty() => quoted = true,
+            ',' => row.push(String::new()),
+            '\r' if characters.peek() == Some(&'\n') => {}
+            '\n' => rows.push(vec![String::new()]),
+            _ => field.push(character),
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A path in a fresh directory, so tests can run at the same time.
+    fn fresh_path(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir()
+            .join(format!("regret-{}", std::process::id()))
+            .join(name);
+        fs::create_dir_all(&directory).unwrap();
+        directory.join(FILE_NAME)
+    }
+
+    #[test]
+    fn stores_reads_and_calculates() {
+        let mut sheet = Spreadsheet::open(&fresh_path("stores")).unwrap();
+        let mut run = |command| sheet.command(command, false).unwrap();
+        assert_eq!(run("A1: 40"), "40");
+        assert_eq!(run("a2 : =A1+2"), "42", "storing gives the result");
+        assert_eq!(run("A2"), "42");
+        assert_eq!(run("=A2*2"), "84");
+        assert_eq!(run("B9"), "");
+        assert_eq!(run("A1:"), "", "storing nothing clears the cell");
+        assert_eq!(run("A2"), "2");
+        assert_eq!(run("SELECT * FROM users"), "#NAME?");
+        assert_eq!(run("A0: 1"), "#REF!");
+        assert_eq!(run(""), "#NAME?");
+    }
+
+    #[test]
+    fn autocorrects() {
+        for (typed, expected) in [
+            ("MARCH1", "1-Mar"),
+            ("SEPT2", "2-Sep"),
+            ("Dec-25", "25-Dec"),
+            ("1/2", "1-Feb"),
+            ("3-2", "3-Feb"),
+            ("007", "7"),
+            ("1.50", "1.5"),
+            ("2310009E13", "23100090000000000000"),
+        ] {
+            assert_eq!(autocorrect(typed), expected, "{typed}");
+        }
+        for typed in [
+            "hello", "MARCH32", "MA1", "13/13", "0/1", "1/0", "1/2/3", "=1/2", "é1",
+        ] {
+            assert_eq!(autocorrect(typed), typed);
+        }
+    }
+
+    #[test]
+    fn survives_being_closed_and_opened() {
+        let path = fresh_path("survives");
+        let awkward = "commas, \"quotes\"\nand lines";
+        let mut sheet = Spreadsheet::open(&path).unwrap();
+        for command in [&format!("C3: {awkward}"), "A1: MARCH1", "B5: =1+1"] {
+            sheet.command(command, false).unwrap();
+        }
+        let mut reopened = Spreadsheet::open(&path).unwrap();
+        assert_eq!(reopened.cells, sheet.cells);
+        assert_eq!(reopened.command("C3", false).unwrap(), awkward);
+        assert_eq!(reopened.command("A1", false).unwrap(), "1-Mar");
+    }
+
+    #[test]
+    fn file_has_every_cell_where_excel_expects_it() {
+        let mut cells = Cells::new();
+        for (name, typed) in [("B1", "x"), ("A3", "=B1")] {
+            cells.insert(Place::parse(name).unwrap().unwrap(), typed.to_string());
+        }
+        assert_eq!(write_file(&cells), format!(",x\n\n=B1\n\n{MARKER}\n"));
+    }
+
+    #[test]
+    fn reads_files_that_excel_has_saved() {
+        let text = format!("\u{feff}1,\"a,b\"\r\n,\r\n{MARKER},\r\n");
+        let cells = parse_file(&text).unwrap();
+        let fields: Vec<_> = cells.values().collect();
+        assert_eq!(fields, ["1", "a,b"]);
+    }
+
+    #[test]
+    fn storing_the_marker_does_not_lose_anything() {
+        let mut cells = Cells::new();
+        for name in ["A1", "B1", "A2"] {
+            cells.insert(Place::parse(name).unwrap().unwrap(), MARKER.to_string());
+        }
+        assert_eq!(parse_file(&write_file(&cells)), Ok(cells));
+    }
+
+    #[test]
+    fn never_touches_a_file_it_did_not_make() {
+        for (name, contents) in [("theirs", "my,real,data\n"), ("empty", "")] {
+            let path = fresh_path(name);
+            fs::write(&path, contents).unwrap();
+            assert!(Spreadsheet::open(&path).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn refuses_a_file_too_big_to_save_again() {
+        let text = format!("{}x\n{MARKER}\n", "\n".repeat(65_536));
+        assert_eq!(parse_file(&text), Err("it is too big".to_string()));
+    }
+
+    #[test]
+    fn reading_does_not_create_a_file() {
+        let path = fresh_path("reading");
+        Spreadsheet::open(&path)
+            .unwrap()
+            .command("=1+1", false)
+            .unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_locked_spreadsheet_can_only_be_read() {
+        let mut sheet = Spreadsheet::open(&fresh_path("locked")).unwrap();
+        sheet.command("A1: 1", false).unwrap();
+        assert_eq!(
+            sheet.command("A1: 2", true).unwrap(),
+            "database_FINAL_v2.csv is locked for editing by STEVE"
+        );
+        assert_eq!(sheet.command("A1", true).unwrap(), "1");
+    }
+}

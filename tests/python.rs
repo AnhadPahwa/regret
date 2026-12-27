@@ -58,7 +58,9 @@ fn python_version_matches_production() {
     ] {
         let program = production::parse(source.as_bytes()).unwrap();
         let mut expected = Vec::new();
-        production::run(&program, &mut input.as_bytes(), &mut expected).unwrap();
+        // None of the programs use the spreadsheet.
+        let unused = Path::new("");
+        production::run(&program, &mut input.as_bytes(), &mut expected, unused).unwrap();
         let actual = run_python(name, source, input);
         assert_eq!(
             String::from_utf8_lossy(&actual),

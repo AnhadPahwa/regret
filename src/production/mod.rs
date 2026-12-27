@@ -4,8 +4,9 @@
 //!
 //! - **Type safety of JS** ([`value`]): cells hold JavaScript-like values.
 //! - **Memory safety of C** ([`memory`]): the pointer is never checked.
-//! - **Security of PHP**: `$` runs the tape as a shell command, and `;` pastes
-//!   it into a SQL query.
+//! - **Security of PHP**: `$` runs the tape as a shell command.
+//! - **Database of Excel** ([`spreadsheet`]): `;` sends the tape to one, without
+//!   checking whether a user slipped a formula into it.
 //! - **Speed of Python**: a tree-walking interpreter with a global lock, no
 //!   threads, and a recursion limit.
 //! - **Bills of the cloud** ([`invoice`]): `^` makes the tape longer, which
@@ -13,12 +14,15 @@
 //! - **Comments** ([`comment`]): worse than all of the above.
 
 mod comment;
+mod formula;
 mod invoice;
 mod memory;
+mod spreadsheet;
 mod value;
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
@@ -28,8 +32,11 @@ use crate::ast::{Block, NodeKind, Position};
 use crate::interpreter::read_byte;
 use crate::parser::{Other, ParseError, parse_with};
 use comment::{Email, Thread};
-use memory::{EXIT_STATUS, Memory, OUTPUT_SUFFIX, QUERY_PREFIX};
+use memory::{EXIT_STATUS, LOCK_HOLDER, Memory, OUTPUT_SUFFIX};
+use spreadsheet::Spreadsheet;
 use value::Value;
+
+pub use spreadsheet::FILE_NAME as SPREADSHEET_FILE;
 
 /// The instructions that only this dialect has.
 #[derive(Debug, PartialEq, Eq)]
@@ -37,9 +44,9 @@ pub enum Extra {
     /// `$`: run the text at the pointer as a shell command, then replace the
     /// current cell with what it printed.
     Shell,
-    /// `;`: put the text at the pointer into a SQL query, unescaped, then print
-    /// the query and replace the current cell with it. There is no database.
-    Sql,
+    /// `;`: send the text at the pointer to the spreadsheet as a command, then
+    /// replace the current cell with the answer.
+    Spreadsheet,
     /// `^`: add another tape's worth of cells to the right end, and print an
     /// invoice to standard error.
     Scale,
@@ -53,7 +60,7 @@ pub fn parse(source: &[u8]) -> Result<Block<Extra>, ParseError> {
     let mut thread = Thread::default();
     parse_with(source, |rest, position| match rest[0] {
         b'$' => Ok(Other::Instruction(Extra::Shell, 1)),
-        b';' => Ok(Other::Instruction(Extra::Sql, 1)),
+        b';' => Ok(Other::Instruction(Extra::Spreadsheet, 1)),
         b'^' => Ok(Other::Instruction(Extra::Scale, 1)),
         byte if byte.is_ascii_whitespace() => Ok(Other::Skip(1)),
         _ => match thread.read(rest) {
@@ -69,6 +76,8 @@ pub enum ProductionError {
     Recursion(Position),
     /// The shell itself could not be started. A command that fails is fine.
     Shell(Position, io::Error),
+    /// The spreadsheet could not be opened or saved, and why.
+    Spreadsheet(Position, String),
     Input(io::Error),
     Output(io::Error),
 }
@@ -76,7 +85,9 @@ pub enum ProductionError {
 impl ProductionError {
     pub fn position(&self) -> Option<Position> {
         match self {
-            Self::Recursion(position) | Self::Shell(position, _) => Some(*position),
+            Self::Recursion(position)
+            | Self::Shell(position, _)
+            | Self::Spreadsheet(position, _) => Some(*position),
             Self::Input(_) | Self::Output(_) => None,
         }
     }
@@ -89,6 +100,7 @@ impl fmt::Display for ProductionError {
                 write!(f, "RecursionError: maximum recursion depth exceeded")
             }
             Self::Shell(_, error) => write!(f, "could not start a shell: {error}"),
+            Self::Spreadsheet(_, problem) => write!(f, "{problem}"),
             Self::Input(error) => write!(f, "could not read input: {error}"),
             Self::Output(error) => write!(f, "could not write output: {error}"),
         }
@@ -116,17 +128,23 @@ fn acquire_lock() -> MutexGuard<'static, ()> {
 /// Runs a program and returns the exit status it asked for, on purpose or
 /// otherwise: the status is kept just off the left end of the tape.
 ///
+/// The spreadsheet is kept in the file `spreadsheet`, which is only opened if
+/// the program uses it.
+///
 /// `$` really runs shell commands, so only run programs you trust. A pointer
 /// far enough off the tape is undefined behaviour, as in C.
 pub fn run(
     program: &Block<Extra>,
     input: &mut impl Read,
     output: &mut impl Write,
+    spreadsheet: &Path,
 ) -> Result<u8, ProductionError> {
     let mut interpreter = Interpreter {
         memory: Memory::new(),
         pointer: 0,
         times_scaled: 0,
+        spreadsheet_path: spreadsheet,
+        spreadsheet: None,
         input,
         output,
     };
@@ -141,6 +159,9 @@ struct Interpreter<'a, R, W> {
     memory: Memory,
     pointer: isize,
     times_scaled: u64,
+    spreadsheet_path: &'a Path,
+    /// `None` until it is first used.
+    spreadsheet: Option<Spreadsheet>,
     input: &'a mut R,
     output: &'a mut W,
 }
@@ -175,12 +196,8 @@ impl<R: Read, W: Write> Interpreter<'_, R, W> {
                     }
                 }
                 NodeKind::Extra(Extra::Shell) => self.shell(node.position)?,
-                NodeKind::Extra(Extra::Sql) => {
-                    let mut query = self.memory.cell(QUERY_PREFIX).to_output_if_truthy();
-                    query += &self.text_at_pointer();
-                    query += "'";
-                    self.print(&format!("{query}\n"))?;
-                    self.set(Value::String(query));
+                NodeKind::Extra(Extra::Spreadsheet) => {
+                    self.spreadsheet(node.position)?;
                 }
                 NodeKind::Extra(Extra::Scale) => {
                     self.memory.grow();
@@ -192,6 +209,8 @@ impl<R: Read, W: Write> Interpreter<'_, R, W> {
                 NodeKind::Extra(Extra::Comment(email)) => {
                     thread::sleep(READING_TIME * email.words);
                     self.set(Value::String(email.text.clone()));
+                    let signed_by = Value::String(email.signed_by.clone());
+                    *self.memory.cell_mut(LOCK_HOLDER) = signed_by;
                 }
             }
         }
@@ -240,6 +259,20 @@ impl<R: Read, W: Write> Interpreter<'_, R, W> {
         Ok(Value::String(String::from_utf8_lossy(&line).into_owned()))
     }
 
+    fn spreadsheet(&mut self, position: Position) -> Result<(), ProductionError> {
+        let command = self.text_at_pointer();
+        let locked = self.memory.cell(LOCK_HOLDER).to_output() == spreadsheet::LOCKED_BY;
+        let fail = |problem| ProductionError::Spreadsheet(position, problem);
+
+        let spreadsheet = match &mut self.spreadsheet {
+            Some(spreadsheet) => spreadsheet,
+            unopened => unopened.insert(Spreadsheet::open(self.spreadsheet_path).map_err(fail)?),
+        };
+        let answer = spreadsheet.command(&command, locked).map_err(fail)?;
+        self.set(Value::String(answer));
+        Ok(())
+    }
+
     fn shell(&mut self, position: Position) -> Result<(), ProductionError> {
         // So that our output and the command's errors appear in order.
         self.output.flush().map_err(ProductionError::Output)?;
@@ -264,11 +297,22 @@ impl<R: Read, W: Write> Interpreter<'_, R, W> {
 mod tests {
     use super::*;
     use crate::interpreter::TAPE_LEN;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn run_source(source: &str, input: &str) -> (String, Result<u8, ProductionError>) {
         let program = parse(source.as_bytes()).expect("test program should parse");
         let mut output = Vec::new();
-        let result = run(&program, &mut input.as_bytes(), &mut output);
+        // A new spreadsheet every time, because tests run at the same time.
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "regret-{}-{}.csv",
+            std::process::id(),
+            RUNS.fetch_add(1, Ordering::Relaxed)
+        );
+        let spreadsheet = std::env::temp_dir().join(name);
+        let result = run(&program, &mut input.as_bytes(), &mut output, &spreadsheet);
+        // Usually there is nothing to remove.
+        let _ = std::fs::remove_file(&spreadsheet);
         (String::from_utf8(output).unwrap(), result)
     }
 
@@ -317,11 +361,34 @@ mod tests {
     }
 
     #[test]
-    fn sql_is_injectable() {
-        assert_eq!(
-            output_of(",;", "'; DROP TABLE users; --"),
-            "SELECT * FROM users WHERE name = ''; DROP TABLE users; --'\n"
-        );
+    fn formulas_are_injectable() {
+        // The program means to store a name, but the user types a formula.
+        let source = "
+            PER MY LAST EMAIL B1: hunter2 KIND REGARDS, ANHAD (2 WORDS) ;
+            RE: PER MY LAST EMAIL A1: KIND REGARDS, PRIYA (1 WORD) >,<;.";
+        assert_eq!(output_of(source, "Robert"), "Robert");
+        assert_eq!(output_of(source, "=B1"), "hunter2");
+    }
+
+    #[test]
+    fn steve_locks_the_spreadsheet() {
+        let source = "PER MY LAST EMAIL A1: 1 KIND REGARDS, STEVE (2 WORDS) ;.";
+        let message = "database_FINAL_v2.csv is locked for editing by STEVE";
+        assert_eq!(output_of(source, ""), message);
+        // One to the left of the tape is who has it open.
+        let unlocked = source.replace(';', "<->;");
+        assert_eq!(output_of(&unlocked, ""), "1");
+    }
+
+    #[test]
+    fn programs_that_do_not_use_the_spreadsheet_never_open_it() {
+        let program = parse(b"+.").unwrap();
+        // A directory cannot be read as a file, so opening it would fail.
+        let directory = std::env::temp_dir();
+        run(&program, &mut io::empty(), &mut Vec::new(), &directory).unwrap();
+        let program = parse(b";").unwrap();
+        let result = run(&program, &mut io::empty(), &mut Vec::new(), &directory);
+        assert!(matches!(result, Err(ProductionError::Spreadsheet(..))));
     }
 
     #[test]
@@ -339,8 +406,6 @@ mod tests {
     fn just_off_the_tape_is_the_interpreter_itself() {
         // Two to the left is the exit status.
         assert_eq!(run_source("<<+++", "").1.unwrap(), 3);
-        // One to the left is the start of every SQL query.
-        assert_eq!(output_of("<,>,;", "DELETE '\nx"), "DELETE 'x'\n");
         // One past the right end is printed after everything.
         let (there, back) = (">".repeat(TAPE_LEN), "<".repeat(TAPE_LEN));
         assert_eq!(output_of(&format!("{there},{back},.."), "!\nhi"), "hi!hi!");

@@ -11,7 +11,13 @@ fn program(name: &str) -> PathBuf {
 }
 
 fn regret(args: &[&Path], input: &[u8]) -> Output {
+    regret_in(Path::new(env!("CARGO_TARGET_TMPDIR")), args, input)
+}
+
+/// Runs `regret` from `directory`, which is where any spreadsheet ends up.
+fn regret_in(directory: &Path, args: &[&Path], input: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_regret"))
+        .current_dir(directory)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -114,13 +120,27 @@ fn wrong_arguments_print_usage() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
 }
 
+/// An empty directory just for one test.
+fn empty_directory(name: &str) -> PathBuf {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("directories")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
 /// Runs a program from `tests/production` and checks its output and status.
 #[track_caller]
 fn assert_production(name: &str, input: &[u8], expected: &str, status: i32) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/production")
         .join(name);
-    let output = regret(&[Path::new("--production"), &path], input);
+    let output = regret_in(
+        &empty_directory(name),
+        &[Path::new("--production"), &path],
+        input,
+    );
     assert_eq!(output.status.code(), Some(status), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     let errors = String::from_utf8_lossy(&output.stderr);
@@ -131,12 +151,9 @@ fn assert_production(name: &str, input: &[u8], expected: &str, status: i32) {
 fn production_programs() {
     assert_production("hello.bf", b"", "Hello, production!\n", 0);
     assert_production("coercion.bf", b"9\n", "91\nZ\n", 0);
-    assert_production(
-        "injection.bf",
-        b"Robert'; DROP TABLE users; --\n",
-        "SELECT * FROM users WHERE name = 'Robert'; DROP TABLE users; --'\n",
-        0,
-    );
+    assert_production("injection.bf", b"Robert\n", "Robert", 0);
+    assert_production("injection.bf", b"=B1\n", "hunter2", 0);
+    assert_production("steve.bf", b"", "urgent fix", 0);
     assert_production("shell.bf", b"", "a real shell said this", 0);
     assert_production("underflow.bf", b"", "", 3);
     assert_production("autoscaling.bf", b"", "It was one user.", 0);
@@ -167,4 +184,31 @@ fn production_instructions_are_only_comments_in_normal_mode() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, [1]);
     assert!(output.stderr.is_empty(), "no warning in normal mode");
+}
+
+#[test]
+fn the_spreadsheet_is_kept_between_runs() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/production/visits.bf");
+    let directory = empty_directory("visits");
+    for expected in ["1", "2", "3"] {
+        let output = regret_in(&directory, &[Path::new("--production"), &path], b"");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    }
+    assert!(directory.join("database_FINAL_v2.csv").exists());
+}
+
+#[test]
+fn somebody_elses_spreadsheet_is_left_alone() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/production/visits.bf");
+    let directory = empty_directory("somebody_else");
+    let file = directory.join("database_FINAL_v2.csv");
+    std::fs::write(&file, "real,data\n").unwrap();
+    let output = regret_in(&directory, &[Path::new("--production"), &path], b"");
+    assert_eq!(output.status.code(), Some(1));
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("visits.bf:6:1: error: will not use"),
+        "{errors}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "real,data\n");
 }

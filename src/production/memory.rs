@@ -6,7 +6,7 @@
 //! slightly off the tape corrupts the interpreter in a repeatable way:
 //!
 //! ```text
-//! ... spare | exit status | query prefix | tape | output suffix | spare ...
+//! ... spare | exit status | lock holder | tape | output suffix | spare ...
 //!                  -2            -1        0 ..      30,000
 //! ```
 //!
@@ -24,8 +24,8 @@ const MARGIN: usize = 1024;
 
 /// What the process will exit with.
 pub const EXIT_STATUS: isize = -2;
-/// The start of every SQL query.
-pub const QUERY_PREFIX: isize = -1;
+/// Who has the spreadsheet open: whoever signed the last comment to run.
+pub const LOCK_HOLDER: isize = -1;
 /// Printed after everything that `.` prints, if truthy.
 pub const OUTPUT_SUFFIX: isize = TAPE_LEN as isize;
 
@@ -35,12 +35,9 @@ pub struct Memory {
 
 impl Memory {
     pub fn new() -> Self {
-        let mut memory = Self {
+        Self {
             block: vec![Value::Number(0.0); MARGIN + TAPE_LEN + MARGIN],
-        };
-        let prefix = "SELECT * FROM users WHERE name = '";
-        *memory.cell_mut(QUERY_PREFIX) = Value::String(prefix.to_string());
-        memory
+        }
     }
 
     /// Adds another `TAPE_LEN` cells to the right end. The old spare cells

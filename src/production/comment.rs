@@ -12,6 +12,8 @@
 //! - Nobody may sign two in a row. Someone else has to approve.
 //! - Running one replaces the current cell with its text, and takes a
 //!   millisecond per word. This also makes comments the only string literals.
+//! - If STEVE signed the last one to run, he still has the spreadsheet open, and
+//!   nobody can change it.
 
 const OPENING: &str = "PER MY LAST EMAIL";
 const CLOSING: &str = "KIND REGARDS,";
@@ -21,6 +23,7 @@ const CLOSING: &str = "KIND REGARDS,";
 pub struct Email {
     pub(super) text: String,
     pub(super) words: u32,
+    pub(super) signed_by: String,
 }
 
 /// The emails read so far.
@@ -88,6 +91,7 @@ impl Thread {
         let email = Email {
             text,
             words: u32::try_from(words).unwrap_or(u32::MAX),
+            signed_by: name.to_string(),
         };
         Ok((email, source.len() - rest.len()))
     }

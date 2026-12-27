@@ -86,6 +86,8 @@ fn measure(path: &Path, python: bool) -> Timing {
         .into_iter()
         .filter(|byte| b"+-<>.,[]".contains(byte))
         .collect();
+    // None of the programs use the spreadsheet.
+    let unused = Path::new("");
     let production_program = production::parse(&instructions).unwrap();
 
     let unoptimised = compile(&lower(&program)).unwrap();
@@ -107,7 +109,7 @@ fn measure(path: &Path, python: bool) -> Timing {
         }),
         production: median(|| {
             let run = |output: &mut Vec<u8>| {
-                production::run(&production_program, &mut io::empty(), output).unwrap();
+                production::run(&production_program, &mut io::empty(), output, unused).unwrap();
             };
             assert!(output_of(run) == expected);
         }),

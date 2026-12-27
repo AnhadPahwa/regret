@@ -70,7 +70,8 @@ output, the same input read, and the same error in the same place.
 |---|---|
 | **Type safety of JS** | Cells hold numbers, strings or `undefined`. `+` on `"9"` gives `"91"`; `-` on `"9"` gives `8`. `"0"` is true. |
 | **Memory safety of C** | Nothing stops you leaving the tape. The exit status is two cells to its left. |
-| **Security of PHP** | `$` runs the text at the pointer as a shell command. `;` pastes it into a SQL query, unescaped. There is no database, so it only prints the query. |
+| **Security of PHP** | `$` runs the text at the pointer as a shell command, with nothing escaped. |
+| **Database of Excel** | `;` sends the text at the pointer to a spreadsheet. |
 | **Bills of the cloud** | `^` adds another 30,000 cells to the right end of the tape and prints an invoice. |
 | **Speed of Python** | A tree-walking interpreter with a global lock, no threads, and a recursion limit. Still [not as slow as Python](#is-it-really-as-slow-as-python). |
 
@@ -86,6 +87,31 @@ move it, so it becomes a landmine at cell 30,000.
 
 Normal mode is not Turing complete, because its tape ends. Production mode is, as
 long as you can afford it.
+
+### The database
+
+It is a spreadsheet, saved as `database_FINAL_v2.csv` in the folder you run Regret
+from. `;` sends it the text at the pointer, and the answer replaces the current
+cell.
+
+| Text | |
+|---|---|
+| `B2: 42` | Store something |
+| `B2` | Read a cell |
+| `=(A1+B2)*2` or `=SUM(A1:A9)` | Work out a formula |
+
+- **It has injection.** Anything that starts with `=` is a formula, even if a user
+  typed it as their name. Try answering `=B1` to `tests/production/injection.bf`.
+- **It autocorrects.** `MARCH1` becomes `1-Mar`, `1/2` becomes `1-Feb`, and `007`
+  becomes `7`.
+- **It gets locked.** If STEVE signed the last comment that ran, he still has it
+  open, and nobody else can change it. His name is one cell to the left of the
+  tape, if you need it to not be.
+- **It opens in Excel,** with working formulas. If people you do not trust can
+  type into your program, do not open it there: Excel's formulas can do more than
+  these can.
+
+Regret refuses to touch a file of that name that it did not make.
 
 ### Comments
 
