@@ -13,9 +13,10 @@
 //! It is saved as a CSV file with the formulas still in it, so Excel can open it
 //! and do its own damage.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::process;
 
 use super::formula::{self, CellError, Cells, Content, Place, parse_number};
 use super::page::{self, Element, Kind};
@@ -147,7 +148,39 @@ fn read(path: &Path) -> Result<Option<Cells>, String> {
 }
 
 fn save(path: &Path, text: &str) -> Result<(), String> {
-    fs::write(path, text).map_err(|error| format!("could not save {}: {error}", path.display()))
+    replace(path, text).map_err(|error| format!("could not save {}: {error}", path.display()))
+}
+
+/// Writes a new file, then renames it over the old one, so that failing leaves
+/// the old one as it was.
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    // Renaming over a symlink would replace the link and not the file.
+    let path = match fs::canonicalize(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return fs::write(path, text),
+        result => result?,
+    };
+    // Renaming works even on a read-only file, so check that it can be written.
+    let old = OpenOptions::new().write(true).open(&path)?;
+    let permissions = old.metadata()?.permissions();
+
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.tmp", process::id()));
+    let temporary = path.with_file_name(name);
+    let mut new = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    // Permissions first, so that private data is never readable by others.
+    let result = new
+        .set_permissions(permissions)
+        .and_then(|()| new.write_all(text.as_bytes()))
+        .and_then(|()| new.sync_all())
+        .and_then(|()| fs::rename(&temporary, &path));
+    if result.is_err() {
+        // The first error is the one worth reporting.
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 fn show(result: Result<Content, CellError>) -> String {
@@ -429,6 +462,37 @@ mod tests {
             assert!(error.contains("disappeared"), "{error}");
             assert!(!path.exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_permissions_and_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let link = fresh_path("symlink");
+        let target = fresh_path("symlink_target").with_file_name("target.csv");
+        symlink(&target, &link).unwrap();
+        let mut sheet = Spreadsheet::open(&link).unwrap();
+        sheet.command("A1: 1", false).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        sheet.command("A1: 2", false).unwrap();
+
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(fs::read_to_string(&target).unwrap().starts_with("2\n"));
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn refuses_to_save_over_a_read_only_file() {
+        let path = fresh_path("read_only");
+        let mut sheet = Spreadsheet::open(&path).unwrap();
+        sheet.command("A1: 1", false).unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        assert!(sheet.command("A1: 2", false).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
 
     #[test]

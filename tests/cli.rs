@@ -216,6 +216,39 @@ fn somebody_elses_spreadsheet_is_left_alone() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "real,data\n");
 }
 
+/// The file size limit stands in for a full disk.
+#[cfg(unix)]
+#[test]
+fn a_failed_save_leaves_the_old_spreadsheet_alone() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/production/visits.bf");
+    let directory = empty_directory("failed_save");
+    let file = directory.join("database_FINAL_v2.csv");
+    let big = "x".repeat(10_000);
+    let before = format!(",,{big}\n\nMade by Regret. Do not delete this row.\n");
+    std::fs::write(&file, &before).unwrap();
+    let run = |limit: &str| {
+        Command::new("sh")
+            .current_dir(&directory)
+            .env("REGRET_DAY", "monday")
+            // Without the trap, going over the limit kills the process.
+            .args(["-c", &format!("trap '' XFSZ; {limit} exec \"$0\" \"$@\"")])
+            .args([env!("CARGO_BIN_EXE_regret"), "--production"])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+
+    let failed = run("ulimit -f 1;");
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    let errors = String::from_utf8_lossy(&failed.stderr);
+    assert!(errors.contains("could not save"), "{errors}");
+    assert!(std::fs::read_to_string(&file).unwrap() == before, "changed");
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+
+    assert!(run("").status.success(), "it works without the limit");
+    assert!(std::fs::read_to_string(&file).unwrap() != before);
+}
+
 #[test]
 fn production_does_not_run_on_fridays() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/production");
