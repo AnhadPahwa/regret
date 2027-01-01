@@ -129,6 +129,9 @@ keep each other's cells. Two saves at almost the same moment can still clash, an
 then one of them is lost. If the file disappears while a program is using it, the
 next save is an error.
 
+Each save replaces the file with a new one, so a failed save leaves the old one
+alone. The folder must be writable, and access lists and hard links are not kept.
+
 ### The frontend
 
 It is also the spreadsheet. These formulas put something on a web page, in the same

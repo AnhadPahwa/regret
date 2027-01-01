@@ -15,6 +15,8 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, fchown};
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -166,16 +168,21 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".{}.tmp", process::id()));
     let temporary = path.with_file_name(name);
-    let mut new = OpenOptions::new()
+    let new = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temporary)?;
-    // Permissions first, so that private data is never readable by others.
-    let result = new
-        .set_permissions(permissions)
-        .and_then(|()| new.write_all(text.as_bytes()))
-        .and_then(|()| new.sync_all())
-        .and_then(|()| fs::rename(&temporary, &path));
+    let write = || {
+        // Group and permissions before any data. Access lists are not kept, and
+        // one inherited from the folder can still let others read the new file.
+        #[cfg(unix)]
+        fchown(&new, None, Some(old.metadata()?.gid()))?;
+        new.set_permissions(permissions)?;
+        (&new).write_all(text.as_bytes())?;
+        new.sync_all()?;
+        fs::rename(&temporary, &path)
+    };
+    let result = write();
     if result.is_err() {
         // The first error is the one worth reporting.
         let _ = fs::remove_file(&temporary);
@@ -484,6 +491,27 @@ mod tests {
         assert!(fs::read_to_string(&target).unwrap().starts_with("2\n"));
         let mode = fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_the_group() {
+        use std::os::unix::fs::chown;
+        let path = fresh_path("group");
+        let mut sheet = Spreadsheet::open(&path).unwrap();
+        sheet.command("A1: 1", false).unwrap();
+        let group = || fs::metadata(&path).unwrap().gid();
+        let usual = group();
+        let ours = process::Command::new("id").arg("-G").output().unwrap();
+        let ours = String::from_utf8(ours.stdout).unwrap();
+        let mut others = ours.split_whitespace().map(|id| id.parse().unwrap());
+        let Some(other) = others.find(|id| *id != usual) else {
+            eprintln!("skipped: this user is only in one group");
+            return;
+        };
+        chown(&path, None, Some(other)).unwrap();
+        sheet.command("A1: 2", false).unwrap();
+        assert_eq!(group(), other);
     }
 
     #[test]
