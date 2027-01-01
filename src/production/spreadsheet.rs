@@ -279,8 +279,12 @@ fn parse_file(text: &str) -> Result<Cells, String> {
         rows.pop();
     }
     // Only the last row counts, in case somebody stores the same text in a cell.
-    if rows.pop().is_none_or(|row| row[0] != MARKER) {
+    let Some(last) = rows.pop().filter(|row| row[0] == MARKER) else {
         return Err("Regret did not make it, or its last row is missing".to_string());
+    };
+    // Excel adds empty ones, which are fine to lose.
+    if last[1..].iter().any(|field| !field.is_empty()) {
+        return Err(format!("there are cells beside `{MARKER}`"));
     }
 
     for (row, fields) in rows.into_iter().enumerate() {
@@ -493,6 +497,16 @@ mod tests {
         fs::set_permissions(&path, permissions).unwrap();
         assert!(sheet.command("A1: 2", false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn refuses_a_file_with_cells_beside_the_marker() {
+        let path = fresh_path("beside_marker");
+        let before = format!("1\n\n{MARKER},,my total,99\n");
+        fs::write(&path, &before).unwrap();
+        let result = Spreadsheet::open(&path).and_then(|mut sheet| sheet.command("A1: 2", false));
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        assert!(result.unwrap_err().contains("beside"));
     }
 
     #[test]
