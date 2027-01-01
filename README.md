@@ -124,6 +124,11 @@ cell.
 Regret refuses to touch a file of that name that it did not make. The same goes for
 the web page below.
 
+It reads the file again just before each save, so programs running at the same time
+keep each other's cells. Two saves at almost the same moment can still clash, and
+then one of them is lost. If the file disappears while a program is using it, the
+next save is an error.
+
 ### The frontend
 
 It is also the spreadsheet. These formulas put something on a web page, in the same

@@ -34,21 +34,34 @@ const MARKER: &str = "Made by Regret. Do not delete this row.";
 pub struct Spreadsheet {
     path: PathBuf,
     cells: Cells,
+    /// Whether the file has been seen or saved, so should still be there.
+    has_file: bool,
 }
 
 impl Spreadsheet {
     /// Loads the file, or starts an empty spreadsheet if there is none.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let cells = match fs::read_to_string(path) {
-            Ok(text) => parse_file(&text)
-                .map_err(|problem| format!("will not use {}: {problem}", path.display()))?,
-            Err(error) if error.kind() == ErrorKind::NotFound => Cells::new(),
-            Err(error) => return Err(format!("could not read {}: {error}", path.display())),
-        };
+        let cells = read(path)?;
         Ok(Self {
             path: path.to_path_buf(),
-            cells,
+            has_file: cells.is_some(),
+            cells: cells.unwrap_or_default(),
         })
+    }
+
+    /// Picks up what anything else has saved, so that storing does not undo it.
+    fn reload(&mut self) -> Result<(), String> {
+        match read(&self.path)? {
+            Some(cells) => self.cells = cells,
+            None if self.has_file => {
+                return Err(format!(
+                    "will not save {}: it has disappeared",
+                    self.path.display()
+                ));
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     /// Runs a command and returns the answer. Bad commands and formulas give
@@ -76,6 +89,8 @@ impl Spreadsheet {
             if locked {
                 return Ok(format!("{FILE_NAME} is locked for editing by {LOCKED_BY}"));
             }
+            // shortcut: a save between here and ours is lost, lock the file if that matters.
+            self.reload()?;
             let typed = autocorrect(typed);
             if typed.is_empty() {
                 self.cells.remove(&place);
@@ -83,6 +98,7 @@ impl Spreadsheet {
                 self.cells.insert(place, typed);
             }
             save(&self.path, &write_file(&self.cells))?;
+            self.has_file = true;
             self.save_page()?;
         }
         Ok(show(formula::cell(&self.cells, place)))
@@ -116,6 +132,17 @@ impl Spreadsheet {
             Err(error) => return Err(format!("could not read {}: {error}", path.display())),
         }
         save(&path, &page::render(&elements))
+    }
+}
+
+/// Reads the file, or gives `None` if there is none.
+fn read(path: &Path) -> Result<Option<Cells>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => parse_file(&text)
+            .map(Some)
+            .map_err(|problem| format!("will not use {}: {problem}", path.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
     }
 }
 
@@ -357,6 +384,50 @@ mod tests {
             fs::write(&path, contents).unwrap();
             assert!(Spreadsheet::open(&path).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn overlapping_runs_keep_each_others_cells() {
+        let path = fresh_path("overlapping");
+        let mut first = Spreadsheet::open(&path).unwrap();
+        let mut second = Spreadsheet::open(&path).unwrap();
+        second.command("B1: 2", false).unwrap();
+        first.command("A1: 1", false).unwrap();
+        second.command("C1: =A1+B1", false).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("1,2,=A1+B1\n\n{MARKER}\n")
+        );
+    }
+
+    #[test]
+    fn never_replaces_a_file_that_appeared_after_opening() {
+        for stored_before in [false, true] {
+            let path = fresh_path(&format!("appeared_{stored_before}"));
+            let mut sheet = Spreadsheet::open(&path).unwrap();
+            if stored_before {
+                sheet.command("A1: 1", false).unwrap();
+            }
+            fs::write(&path, "real,data\n").unwrap();
+            assert!(sheet.command("A1: mine", false).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "real,data\n");
+        }
+    }
+
+    #[test]
+    fn refuses_to_store_if_its_file_has_disappeared() {
+        let path = fresh_path("disappeared");
+        let mut made_it = Spreadsheet::open(&path).unwrap();
+        made_it.command("A1: 1", false).unwrap();
+        // Clearing the only cell still leaves a file.
+        made_it.command("A1:", false).unwrap();
+        let mut found_it = Spreadsheet::open(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        for sheet in [&mut made_it, &mut found_it] {
+            let error = sheet.command("B1: 2", false).unwrap_err();
+            assert!(error.contains("disappeared"), "{error}");
+            assert!(!path.exists());
         }
     }
 
