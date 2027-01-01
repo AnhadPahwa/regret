@@ -483,12 +483,21 @@ mod tests {
 
     #[test]
     fn recursion_is_limited() {
-        let nested = |depth| format!("+{}-{}", "[".repeat(depth), "]".repeat(depth));
-        assert_eq!(output_of(&nested(RECURSION_LIMIT), ""), "");
-        assert!(matches!(
-            run_source(&nested(RECURSION_LIMIT + 1), "").1,
-            Err(ProductionError::Recursion(Position { line: 1, column })) if column == RECURSION_LIMIT + 2
-        ));
+        let check = || {
+            let nested = |depth| format!("+{}-{}", "[".repeat(depth), "]".repeat(depth));
+            assert_eq!(output_of(&nested(RECURSION_LIMIT), ""), "");
+            assert!(matches!(
+                run_source(&nested(RECURSION_LIMIT + 1), "").1,
+                Err(ProductionError::Recursion(Position { line: 1, column })) if column == RECURSION_LIMIT + 2
+            ));
+        };
+        // Debug builds need more than the 2 MiB that test threads get.
+        thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(check)
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
