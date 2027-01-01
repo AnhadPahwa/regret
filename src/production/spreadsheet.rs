@@ -510,6 +510,17 @@ mod tests {
     }
 
     #[test]
+    fn refuses_a_file_that_is_not_utf_8() {
+        let path = fresh_path("not_utf_8");
+        // Regret's own file, after something saved it as Latin-1.
+        let before = [b"caf\xe9\n\n", MARKER.as_bytes(), b"\n"].concat();
+        fs::write(&path, &before).unwrap();
+        let result = Spreadsheet::open(&path).and_then(|mut sheet| sheet.command("B1: 2", false));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn refuses_a_file_too_big_to_save_again() {
         let text = format!("{}x\n{MARKER}\n", "\n".repeat(65_536));
         assert_eq!(parse_file(&text), Err("it is too big".to_string()));
